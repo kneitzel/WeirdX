@@ -32,6 +32,8 @@
           <delete dir="${project.build.directory}/app"/>
           <condition property="packager" value="${java.home}/bin/jpackage.exe" else="${java.home}/bin/jpackage"><os family="windows"/></condition>
           <condition property="console" value="--win-console" else=""><os family="windows"/></condition>
+          <!-- macOS offscreen Java2D initializes Cocoa before JavaFX queries NSScreen. -->
+          <condition property="helper.awt.headless" value="false" else="true"><os family="mac"/></condition>
           <loadresource property="helper.numeric.version">
             <string value="${project.version}"/>
             <filterchain><tokenfilter><replaceregex pattern="-.*" replace=""/></tokenfilter></filterchain>
@@ -42,7 +44,7 @@
             <arg value="--dest"/><arg path="${project.build.directory}/app"/>
             <arg value="--input"/><arg path="${project.build.directory}/package-input"/>
             <arg value="--main-jar"/><arg value="${project.build.finalName}.jar"/>
-            <arg line="--main-class de.neitzel.weirdx.helper.DisplayHelper --java-options -Xmx64m --java-options -Djava.awt.headless=true --java-options --enable-native-access=javafx.graphics --java-options --add-modules=javafx.graphics"/>
+            <arg line="--main-class de.neitzel.weirdx.helper.DisplayHelper --java-options -Xmx64m --java-options -Djava.awt.headless=${helper.awt.headless} --java-options --enable-native-access=javafx.graphics --java-options --add-modules=javafx.graphics"/>
             <arg value="--java-options"/><arg value="--module-path=$APPDIR/mods"/>
             <arg line="${console}"/>
           </exec>

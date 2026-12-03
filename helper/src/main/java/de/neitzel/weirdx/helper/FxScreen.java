@@ -11,7 +11,9 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.Pane;
 import javafx.stage.Stage;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Presents one private display. Only events received by this scene enter the X event queues. */
 final class FxScreen {
@@ -40,20 +42,29 @@ final class FxScreen {
     static void show(VirtualDesktop desktop) {
         Runnable open =
                 () -> {
-                    running = true;
-                    Platform.setImplicitExit(false);
-                    if (stopping) Platform.exit();
-                    else new FxScreen(desktop);
+                    try {
+                        Platform.setImplicitExit(false);
+                        if (!stopping) new FxScreen(desktop);
+                        running = true;
+                        if (stopping) Platform.exit();
+                    } catch (RuntimeException | LinkageError failure) {
+                        startupFailed();
+                    }
                 };
+        CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS).execute(() -> {
+            if (!running) startupFailed();
+        });
         Thread.ofPlatform()
                 .daemon()
                 .name("X screen startup")
-                .uncaughtExceptionHandler(
-                        (thread, error) -> {
-                            System.err.println("Unable to start private JavaFX display");
-                            System.exit(1);
-                        })
+                .uncaughtExceptionHandler((thread, error) -> startupFailed())
                 .start(() -> Platform.startup(open));
+    }
+
+    /** Retires this helper if the toolkit cannot create its local GUI. */
+    private static void startupFailed() {
+        System.err.println("Unable to start private JavaFX display");
+        System.exit(1);
     }
 
     /** Ends presentation when the private parent pipe closes. */
