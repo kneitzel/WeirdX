@@ -1,6 +1,8 @@
 # WeirdX for SSHAutoConnect
 
-This fork preserves JCraft WeirdX 1.0.32. Its first build provides a headless,
+This fork preserves JCraft WeirdX 1.0.32 as its upstream baseline. Development
+continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and configuration
+may change incompatibly with 1.x. The current build provides a headless,
 pipe-only X11 connection setup and roundtrip prototype. Build from the repository
 root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
 
