@@ -1,0 +1,3 @@
+/misc/META-INF/MANIFEST.MF -text
+/misc/*.bat -text
+/misc/*.cmd -text
