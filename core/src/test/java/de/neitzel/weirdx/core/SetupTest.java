@@ -22,6 +22,8 @@ class SetupTest {
                 .put("MIT-MAGIC-COOKIE-1".getBytes(StandardCharsets.US_ASCII))
                 .putShort((short) 0).put(expected).array();
         assertArrayEquals(replacement, Arrays.copyOfRange(translate(wire, expected, replacement), 32, 48));
+        wire[19 + 12] = (byte) 0xff; // Unused method padding is normalized across the boundary.
+        assertEquals(0, translate(wire, expected, replacement)[31]);
         for (int n = 0; n < wire.length; n++) {
             byte[] partial = Arrays.copyOf(wire, n);
             assertThrows(IOException.class, () -> translate(partial, expected, replacement));

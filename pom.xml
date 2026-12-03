@@ -14,7 +14,9 @@
     <javafx.version>27.0.1.1</javafx.version>
     <junit.version>6.1.3</junit.version>
 
+    <antrun.plugin>3.2.0</antrun.plugin>
     <compiler.plugin>3.16.0</compiler.plugin>
+    <dependency.plugin>3.8.1</dependency.plugin>
     <surefire.plugin>3.6.1</surefire.plugin>
   </properties>
   <dependencyManagement>

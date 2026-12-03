@@ -43,10 +43,18 @@ public final class Setup {
                     || !MessageDigest.isEqual(cookie, expected)) {
                 throw new IOException("X11 setup rejected");
             }
+            // X11 marks these bytes unused; normalize them at the trust boundary.
+            header[1] = header[10] = header[11] = 0;
+            Arrays.fill(method, METHOD.length, method.length, (byte) 0);
             return ByteBuffer.allocate(SIZE).put(header).put(method).put(replacement).array();
         } finally {
             Arrays.fill(cookie, (byte) 0);
         }
+    }
+
+    /** Validates the helper-side cookie without retaining a translated setup. */
+    public static void verify(DataInputStream in, byte[] cookie) throws IOException {
+        Arrays.fill(authorize(in, cookie, cookie), (byte) 0);
     }
 
     /** @param marker first byte of a setup

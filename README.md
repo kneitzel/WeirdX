@@ -6,14 +6,46 @@ may change incompatibly with 1.x. The current build provides a headless,
 pipe-only X11 connection setup and roundtrip prototype. Build from the repository
 root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
 
-The root Maven reactor only compiles `core/src` and `helper/src`. Core validates
-and translates X11 setup. The helper owns one display identity per JVM and
-handles a single Xlib client at a time. Its executable class is
-`de.neitzel.weirdx.helper.DisplayHelper`. It reads its 16-byte local cookie from
-inherited stdin, then a sequence of big-endian length-prefixed X11 messages.
-A zero length ends one client. Each other message gets one framed response,
-possibly empty. EOF shuts down the helper. The SSHAutoConnect test harness
-owns the SSH transport, enforces admission and controls these pipes.
+## Private display process
+
+The core module validates X11 setup. The helper packages a fixed native
+launcher with its own Java runtime under `helper/target/app/`. The parent
+starts one image per SSH transport with an empty environment and a 32 MiB
+Java heap cap. The helper reads and writes only inherited pipes. It maintains
+one root window, focus, selection table, root properties and pixmap table per
+process. Each authenticated client has its own byte order, request sequence
+and XID base. Disconnect releases the client's pixmaps, GCs and selection
+ownership. Root properties survive client disconnect.
+
+**Private wire format.** All IPC integers are big-endian. The parent writes
+the four-byte protocol identifier 0x57580001 and a fresh 16-byte local
+cookie. The helper echoes the identifier when ready. Each frame has a one-byte
+operation (open, request or close), one-byte slot, signed four-byte length
+and exactly that many payload bytes. Open carries a translated X setup.
+Request carries one complete X request in the client's wire order. Close has
+no payload. The reply is a signed four-byte length and its bytes. Zero means
+no X response, minus one rejects the operation. Parent EOF ends the helper.
+This version drains the reply to each request before the next IPC transaction.
+Unsolicited X events will require an extension to the pipe contract.
+
+| Pilot budget per display | Value |
+|---|---|
+| Active channel slots including candidates | 8 |
+| Simultaneous unverified setups | 2 |
+| Request / reply frame | 64 KiB, advertised as 16,384 X11 request units |
+| Work per scheduler turn | One frame per client, FIFO lock at the adapter. One in-flight request and bounded reply per client. SSH reads and writes happen outside that lock. |
+| Pixmaps and GCs combined | 128 |
+| Pixmap storage | 4 MiB total, checked using 64-bit multiplication before allocation |
+| Root properties | 68 predefined atoms, 4 KiB per atom, 272 KiB total. Format 8, replace mode. |
+| Selections / windows | 68 predefined selections, one root window |
+| Startup, partial setup/request, stalled write or helper exchange | 5 seconds each. Waiting for the first byte of the next request can remain idle. |
+| Ordinary shutdown | Wait 2 seconds after closing the input pipe, then terminate and wait up to 3 seconds. |
+
+Quotas are enforced in the adapter and the helper at their respective trust
+boundaries. The SSH receive window follows consumption. A client waiting on
+SSH input or output occupies one slot. Failure of the helper revokes that
+display's channels. Each SSH session owns its helper and scheduler.
+The OS account of the helper still governs its file and process privileges.
 
 Both modules currently use java.base alone. The parent pins JavaFX graphics
 27.0.1.1 for the planned renderer. The reference AWT backend, old launcher

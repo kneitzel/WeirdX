@@ -17,16 +17,16 @@ Names follow X.Org Xproto.h (Debian bookworm x11proto-dev). The original Client 
 | 11 | UnmapSubwindows | Unqualified |
 | 12 | ConfigureWindow | Unqualified |
 | 13 | CirculateWindow | Unqualified |
-| 14 | GetGeometry | Unqualified |
+| 14 | GetGeometry | Pilot root and shared pixmap geometry |
 | 15 | QueryTree | Unqualified |
 | 16 | InternAtom | Unqualified |
 | 17 | GetAtomName | Unqualified |
-| 18 | ChangeProperty | Unqualified |
+| 18 | ChangeProperty | Pilot root, predefined atoms, format 8, replace |
 | 19 | DeleteProperty | Unqualified |
-| 20 | GetProperty | Fixture reports absent properties |
+| 20 | GetProperty | Pilot bounded root properties, slicing and absent properties |
 | 21 | ListProperties | Unqualified |
-| 22 | SetSelectionOwner | Unqualified |
-| 23 | GetSelectionOwner | Unqualified |
+| 22 | SetSelectionOwner | Pilot root/None, predefined selections, CurrentTime |
+| 23 | GetSelectionOwner | Pilot selection lookup and owner disconnect |
 | 24 | ConvertSelection | Unqualified |
 | 25 | SendEvent | Unqualified |
 | 26 | GrabPointer | Unqualified |
@@ -45,8 +45,8 @@ Names follow X.Org Xproto.h (Debian bookworm x11proto-dev). The original Client 
 | 39 | GetMotionEvents | Unqualified |
 | 40 | TranslateCoords | Unqualified |
 | 41 | WarpPointer | Unqualified |
-| 42 | SetInputFocus | Unqualified |
-| 43 | GetInputFocus | Fixture returns root focus, Xlib roundtrip |
+| 42 | SetInputFocus | Pilot None/PointerRoot/root, CurrentTime |
+| 43 | GetInputFocus | Pilot independent focus and revert per display |
 | 44 | QueryKeymap | Unqualified |
 | 45 | OpenFont | Unqualified |
 | 46 | CloseFont | Unqualified |
@@ -56,14 +56,14 @@ Names follow X.Org Xproto.h (Debian bookworm x11proto-dev). The original Client 
 | 50 | ListFontsWithInfo | Unqualified |
 | 51 | SetFontPath | Unqualified |
 | 52 | GetFontPath | Unqualified |
-| 53 | CreatePixmap | Unqualified |
-| 54 | FreePixmap | Unqualified |
-| 55 | CreateGC | Fixture consumes default GC creation |
+| 53 | CreatePixmap | Pilot bounded depth-24 pixmap allocation and per-client XIDs |
+| 54 | FreePixmap | Pilot removal and budget reclamation |
+| 55 | CreateGC | Pilot bounded GC IDs for ZPixmap copy |
 | 56 | ChangeGC | Unqualified |
 | 57 | CopyGC | Unqualified |
 | 58 | SetDashes | Unqualified |
 | 59 | SetClipRectangles | Unqualified |
-| 60 | FreeGC | Fixture consumes GC release |
+| 60 | FreeGC | Pilot GC removal |
 | 61 | ClearArea | Unqualified |
 | 62 | CopyArea | Unqualified |
 | 63 | CopyPlane | Unqualified |
@@ -75,8 +75,8 @@ Names follow X.Org Xproto.h (Debian bookworm x11proto-dev). The original Client 
 | 69 | FillPoly | Unqualified |
 | 70 | PolyFillRectangle | Unqualified |
 | 71 | PolyFillArc | Unqualified |
-| 72 | PutImage | Unqualified |
-| 73 | GetImage | Unqualified |
+| 72 | PutImage | Pilot depth-24 ZPixmap copy into pixmaps |
+| 73 | GetImage | Pilot full-mask ZPixmap from pixmaps |
 | 74 | PolyText8 | Unqualified |
 | 75 | PolyText16 | Unqualified |
 | 76 | ImageText8 | Unqualified |
