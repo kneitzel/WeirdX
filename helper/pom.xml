@@ -1,0 +1,10 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-parent</artifactId><version>1.0.33-SNAPSHOT</version>
+  </parent>
+  <artifactId>weirdx-helper</artifactId>
+  <dependencies>
+    <dependency><groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-core</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+</project>

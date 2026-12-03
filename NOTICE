@@ -1,0 +1,6 @@
+WeirdX 1.0.32 was written by JCraft and the contributors listed in
+docs/debian-copyright. See COPYING (GPL-2.0-or-later). Sources in core/
+and helper/ are new fork code, December 2026, under the same license.
+No upstream source file was edited. The prototype packages no legacy
+binaries, fonts or embedded third-party libraries. The Maven Wrapper
+is build tooling from Apache Maven, Apache License 2.0.

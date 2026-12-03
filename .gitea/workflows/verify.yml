@@ -1,0 +1,19 @@
+name: Verify
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '25.0.5.1'
+      - run: ./mvnw -B clean verify
+      - name: Check headless module boundaries
+        shell: bash
+        run: |
+          core=(core/target/weirdx-core-*.jar)
+          helper=(helper/target/weirdx-helper-*.jar)
+          test "$(jdeps --print-module-deps "${core[0]}")" = java.base
+          test "$(jdeps --class-path "${core[0]}" --print-module-deps "${helper[0]}")" = java.base
