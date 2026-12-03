@@ -6,6 +6,7 @@
   <artifactId>weirdx-helper</artifactId>
   <dependencies>
     <dependency><groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-core</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.openjfx</groupId><artifactId>javafx-graphics</artifactId></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build><plugins>
@@ -24,6 +25,10 @@
         <execution><id>private-helper-image</id><phase>package</phase><goals><goal>run</goal></goals>
         <configuration><target>
           <copy file="${project.build.directory}/${project.build.finalName}.jar" todir="${project.build.directory}/package-input"/>
+          <move todir="${project.build.directory}/package-input/mods">
+            <fileset dir="${project.build.directory}/package-input" includes="javafx-*-linux*.jar,javafx-*-mac*.jar,javafx-*-win*.jar"/>
+          </move>
+          <delete><fileset dir="${project.build.directory}/package-input" includes="javafx-*.jar"/></delete>
           <delete dir="${project.build.directory}/app"/>
           <condition property="packager" value="${java.home}/bin/jpackage.exe" else="${java.home}/bin/jpackage"><os family="windows"/></condition>
           <condition property="console" value="--win-console" else=""><os family="windows"/></condition>
@@ -33,11 +38,12 @@
           </loadresource>
           <exec executable="${packager}" failonerror="true">
             <arg value="--app-version"/><arg value="${helper.numeric.version}"/>
-            <arg line="--type app-image --name WeirdXHelper --add-modules java.base"/>
+            <arg line="--type app-image --name WeirdXHelper --add-modules java.desktop,jdk.unsupported,java.xml,jdk.unsupported.desktop"/>
             <arg value="--dest"/><arg path="${project.build.directory}/app"/>
             <arg value="--input"/><arg path="${project.build.directory}/package-input"/>
             <arg value="--main-jar"/><arg value="${project.build.finalName}.jar"/>
-            <arg line="--main-class de.neitzel.weirdx.helper.DisplayHelper --java-options -Xmx32m"/>
+            <arg line="--main-class de.neitzel.weirdx.helper.DisplayHelper --java-options -Xmx64m --java-options -Djava.awt.headless=true --java-options --enable-native-access=javafx.graphics --java-options --add-modules=javafx.graphics"/>
+            <arg value="--java-options"/><arg value="--module-path=$APPDIR/mods"/>
             <arg line="${console}"/>
           </exec>
         </target></configuration>

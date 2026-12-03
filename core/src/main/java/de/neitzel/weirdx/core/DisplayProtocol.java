@@ -2,8 +2,8 @@ package de.neitzel.weirdx.core;
 
 /** Big-endian parent/helper pipe protocol and the admission limits of one pilot display. */
 public final class DisplayProtocol {
-    /** WX plus protocol version 1. Sent with the cookie and echoed when ready. */
-    public static final int VERSION = 0x57580001;
+    /** WX plus protocol version 2. Sent with the cookie and echoed when ready. */
+    public static final int VERSION = 0x57580002;
     /** Channel slots numbered from one, each owning a disjoint XID range. */
     public static final int CLIENTS = 8;
     /** Maximum simultaneous unverified setup streams. */
@@ -15,7 +15,7 @@ public final class DisplayProtocol {
     /** Maximum duration of an incomplete setup or frame, or a stalled reply. */
     public static final int TIMEOUT_SECONDS = 5;
     /** Types precede the channel number and signed four-byte payload length. */
-    public static final int OPEN = 1, REQUEST = 2, CLOSE = 3;
+    public static final int OPEN = 1, REQUEST = 2, CLOSE = 3, EVENTS = 4;
     /** A negative reply length signals rejection of this particular channel. */
     public static final int REJECTED = -1;
 

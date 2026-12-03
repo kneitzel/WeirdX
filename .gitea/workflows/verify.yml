@@ -10,10 +10,10 @@ jobs:
           distribution: zulu
           java-version: '25.0.5.1'
       - run: ./mvnw -B clean verify
-      - name: Check headless module boundaries
+      - name: Check core and renderer module boundaries
         shell: bash
         run: |
           core=(core/target/weirdx-core-*.jar)
           helper=(helper/target/weirdx-helper-*.jar)
           test "$(jdeps --print-module-deps "${core[0]}")" = java.base
-          test "$(jdeps --class-path "${core[0]}" --print-module-deps "${helper[0]}")" = java.base
+          test "$(jdeps --multi-release 25 --module-path helper/target/package-input/mods --class-path "${core[0]}" --print-module-deps "${helper[0]}")" = java.base,java.desktop,javafx.graphics

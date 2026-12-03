@@ -2,31 +2,29 @@
 
 This fork preserves JCraft WeirdX 1.0.32 as its upstream baseline. Development
 continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and configuration
-may change incompatibly with 1.x. The current build provides a headless,
-pipe-only X11 connection setup and roundtrip prototype. Build from the repository
+may change incompatibly with 1.x. The pilot serves authenticated X11 clients over private pipes and
+presents one virtual screen in a JavaFX stage. Build from the repository
 root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
 
 ## Private display process
 
 The core module validates X11 setup. The helper packages a fixed native
 launcher with its own Java runtime under `helper/target/app/`. The parent
-starts one image per SSH transport with an empty environment and a 32 MiB
-Java heap cap. The helper reads and writes only inherited pipes. It maintains
-one root window, focus, selection table, root properties and pixmap table per
-process. Each authenticated client has its own byte order, request sequence
+starts one image per SSH transport with a local desktop environment allowlist
+and a 64 MiB Java heap cap. X clients reach the helper through inherited
+pipes. Each helper owns its window tree, pixels, focus, properties and input queues. Each authenticated client has its own byte order, request sequence
 and XID base. Disconnect releases the client's pixmaps, GCs and selection
 ownership. Root properties survive client disconnect.
 
 **Private wire format.** All IPC integers are big-endian. The parent writes
-the four-byte protocol identifier 0x57580001 and a fresh 16-byte local
+the four-byte protocol identifier 0x57580002 and a fresh 16-byte local
 cookie. The helper echoes the identifier when ready. Each frame has a one-byte
-operation (open, request or close), one-byte slot, signed four-byte length
+operation (open, request, close or poll events), one-byte slot, signed four-byte length
 and exactly that many payload bytes. Open carries a translated X setup.
-Request carries one complete X request in the client's wire order. Close has
-no payload. The reply is a signed four-byte length and its bytes. Zero means
+Request carries one complete X request in the client's wire order. Close and poll have no payload. The reply is a signed four-byte length and its bytes. Zero means
 no X response, minus one rejects the operation. Parent EOF ends the helper.
-This version drains the reply to each request before the next IPC transaction.
-Unsolicited X events will require an extension to the pipe contract.
+A poll returns complete 32-byte X events for one slot. The adapter serializes
+requests and polls within each channel to preserve sequence order.
 
 | Pilot budget per display | Value |
 |---|---|
@@ -36,8 +34,10 @@ Unsolicited X events will require an extension to the pipe contract.
 | Work per scheduler turn | One frame per client, FIFO lock at the adapter. One in-flight request and bounded reply per client. SSH reads and writes happen outside that lock. |
 | Pixmaps and GCs combined | 128 |
 | Pixmap storage | 4 MiB total, checked using 64-bit multiplication before allocation |
-| Root properties | 68 predefined atoms, 4 KiB per atom, 272 KiB total. Format 8, replace mode. |
-| Selections / windows | 68 predefined selections, one root window |
+| Window properties | 68 entries across the display, 4 KiB per entry. Formats 8/16/32, replace mode. |
+| Windows | 128 including root, 3 Mi pixels combined. Initial screen 640 × 480 logical pixels, resize range 32 × 32 to 1920 × 1080 subject to the pixel budget. |
+| Atoms, fonts and cursors | Up to 512 atom table entries, 128 combined font and cursor IDs. |
+| Input queues | Up to 256 events per client. Overflow closes that channel. |
 | Startup, partial setup/request, stalled write or helper exchange | 5 seconds each. Waiting for the first byte of the next request can remain idle. |
 | Ordinary shutdown | Wait 2 seconds after closing the input pipe, then terminate and wait up to 3 seconds. |
 
@@ -47,10 +47,27 @@ SSH input or output occupies one slot. Failure of the helper revokes that
 display's channels. Each SSH session owns its helper and scheduler.
 The OS account of the helper still governs its file and process privileges.
 
-Both modules currently use java.base alone. The parent pins JavaFX graphics
-27.0.1.1 for the planned renderer. The reference AWT backend, old launcher
-and historical JAR are outside the reactor. Desktop rendering and general
-X11 server support are subsequent milestones. See [coverage](docs/core.md).
+## Display and input
+
+One logical JavaFX unit corresponds to one X pixel. The helper advertises a
+24-bit TrueColor visual (0xRRGGBB), depth-24 ZPixmap with 32-bit little-endian
+pixels, and depth-1 bitmaps with 32-bit row padding. Java2D rasterizes into
+window and pixmap buffers. A compositor clips children to their parents and
+merges damaged bounds once per frame. The FX Application Thread receives at
+most one pending pixel update and copies it into a WritableImage.
+
+The first mapped window opens the stage. Resizing the stage resizes the
+virtual root and, when there is a single mapped top-level window, adjusts
+that window by the same delta. A stage close delivers WM_DELETE_WINDOW to
+clients supporting it or revokes the owning channel. Keyboard and mouse
+events originate in the stage. Focus loss releases held input. XWarpPointer
+updates virtual coordinates. The pilot uses a US core keymap and one fixed
+font. See [request coverage](docs/core.md).
+
+The core uses java.base. The helper adds java.desktop for offscreen drawing
+and the packaged JavaFX graphics modules for presentation. The native SSH/UI
+qualification runs in the sibling SSHAutoConnect checkout with
+`prototypes/private-x11/verify-ui.sh`.
 
 ## Upstream and maintenance
 
@@ -72,8 +89,8 @@ See [file-level attribution](docs/debian-copyright), [NOTICE](NOTICE) and
 [COPYING](COPYING). Keymaps, DDX, JRexec, XJS and optional socket utilities
 are retained with upstream notices. No font files are shipped. Historic
 Font/charset classes select JVM host fonts. The Maven wrapper is Apache
-build tooling. JUnit is a test dependency. The helper needs only the matching
-core JAR. For binary delivery include COPYING, NOTICE and the full source plus
+build tooling. JUnit is a test dependency. The helper image includes the matching core JAR, JavaFX base and graphics
+modules, and a Java runtime. For binary delivery include COPYING, NOTICE and the full source plus
 build scripts from the exact commit (`git archive <commit>`), and review any
 additional packaged runtime, fonts and application dependencies.
 

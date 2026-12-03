@@ -1,31 +1,45 @@
 package de.neitzel.weirdx.helper;
 
-import de.neitzel.weirdx.core.Setup;
 import static de.neitzel.weirdx.core.DisplayProtocol.*;
+
+import de.neitzel.weirdx.core.Setup;
+
 import java.io.*;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
 
-/** Pipe-only, headless Xlib roundtrip fixture. One process owns one display identity. */
+/** Private pipe dispatcher and JavaFX presentation entry point. Each process owns a single display. */
 public final class DisplayHelper {
     /** Runs only as a child process. */
     private DisplayHelper() {}
 
     /** Serves the private process pipes until the parent closes stdin. */
     public static void main(String[] args) throws IOException {
-        serve(new DataInputStream(new BufferedInputStream(System.in)),
-                new DataOutputStream(new BufferedOutputStream(System.out)));
+        try {
+            serve(
+                    new DataInputStream(new BufferedInputStream(System.in)),
+                    new DataOutputStream(new BufferedOutputStream(System.out)),
+                    true);
+        } finally {
+            FxScreen.shutdown();
+        }
     }
 
     /** Dispatches authenticated clients one complete, bounded frame at a time. */
     static void serve(DataInputStream in, DataOutputStream out) throws IOException {
+        serve(in, out, false);
+    }
+
+    /** Serializes bounded requests and native input with the shared display model. */
+    private static void serve(DataInputStream in, DataOutputStream out, boolean visible)
+            throws IOException {
         if (in.readInt() != VERSION) throw new IOException("Unsupported private display protocol");
         byte[] cookie = new byte[16];
         try {
             in.readFully(cookie);
-            var display = new DisplayState();
+            var display = new DisplayState(visible);
             var clients = new Client[CLIENTS + 1];
             byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
             out.writeInt(VERSION);
@@ -40,32 +54,50 @@ public final class DisplayHelper {
                 in.readFully(frame);
                 byte[] response;
                 try {
-                    response = switch (type) {
-                        case OPEN -> {
-                            if (length != Setup.SIZE || clients[slot] != null)
-                                throw new IOException("Invalid client open");
-                            Setup.verify(new DataInputStream(new ByteArrayInputStream(frame)), cookie);
-                            var client = new Client(Setup.order(frame[0]));
-                            clients[slot] = client;
-                            yield screen(client.order, vendor, slot);
-                        }
-                        case REQUEST -> {
-                            var client = clients[slot];
-                            if (client == null) throw new IOException("Unknown client");
-                            yield display.reply(slot, ByteBuffer.wrap(frame).order(client.order), ++client.sequence);
-                        }
-                        case CLOSE -> {
-                            if (length != 0) throw new IOException("Invalid close");
-                            display.release(slot);
-                            clients[slot] = null;
-                            yield new byte[0];
-                        }
-                        default -> throw new IOException("Unknown frame type");
-                    };
+                    synchronized (display.desktop) {
+                        response =
+                                switch (type) {
+                                    case OPEN -> {
+                                        if (length != Setup.SIZE || clients[slot] != null)
+                                            throw new IOException("Invalid client open");
+                                        Setup.verify(
+                                                new DataInputStream(
+                                                        new ByteArrayInputStream(frame)),
+                                                cookie);
+                                        var client = new Client(Setup.order(frame[0]));
+                                        clients[slot] = client;
+                                        display.desktop.open(slot, client.order);
+                                        yield screen(
+                                                client.order, vendor, slot, display.desktop.root);
+                                    }
+                                    case REQUEST -> {
+                                        var client = clients[slot];
+                                        if (client == null) throw new IOException("Unknown client");
+                                        yield display.reply(
+                                                slot,
+                                                ByteBuffer.wrap(frame).order(client.order),
+                                                ++client.sequence);
+                                    }
+                                    case EVENTS -> {
+                                        if (length != 0 || clients[slot] == null)
+                                            throw new IOException("Invalid event poll");
+                                        yield display.desktop.events(slot, clients[slot].sequence);
+                                    }
+                                    case CLOSE -> {
+                                        if (length != 0) throw new IOException("Invalid close");
+                                        display.release(slot);
+                                        clients[slot] = null;
+                                        yield new byte[0];
+                                    }
+                                    default -> throw new IOException("Unknown frame type");
+                                };
+                    }
                 } catch (IOException rejected) {
                     if (type != OPEN) {
-                        display.release(slot);
-                        clients[slot] = null;
+                        synchronized (display.desktop) {
+                            display.release(slot);
+                            clients[slot] = null;
+                        }
                     }
                     response = null;
                 } finally {
@@ -92,22 +124,24 @@ public final class DisplayHelper {
      * @param vendor anonymous per-process identifier visible through Xlib
      * @return complete padded setup success
      */
-    private static byte[] screen(ByteOrder order, byte[] vendor, int slot) {
+    private static byte[] screen(ByteOrder order, byte[] vendor, int slot, VirtualDesktop.Window root) {
         int vendorSize = (vendor.length + 3) & ~3;
-        var b = ByteBuffer.allocate(8 + 32 + vendorSize + 8 + 40 + 8 + 24).order(order);
+        var b = ByteBuffer.allocate(8 + 32 + vendorSize + 16 + 40 + 8 + 24 + 8).order(order);
         b.put((byte) 1).put((byte) 0).putShort((short) 11).putShort((short) 0)
                 .putShort((short) ((b.capacity()-8)/4));
         b.putInt(1).putInt(slot << 21).putInt(0x1fffff).putInt(0);
         b.putShort((short) vendor.length).putShort((short) REQUEST_UNITS);
-        b.put(new byte[]{1,1,0,0,32,32,8,(byte)255,0,0,0,0});
+        b.put(new byte[]{1,2,0,0,32,32,8,(byte)255,0,0,0,0});
         b.put(vendor).position(40 + vendorSize);
-        b.put(new byte[]{24,32,32,0,0,0,0,0});
+        b.put(new byte[]{1,1,32,0,0,0,0,0,24,32,32,0,0,0,0,0});
         b.putInt(DisplayState.ROOT).putInt(2).putInt(0xffffff).putInt(0).putInt(0);
-        b.putShort((short) 640).putShort((short) 480).putShort((short) 170).putShort((short) 127);
-        b.putShort((short) 1).putShort((short) 1).putInt(3).put(new byte[]{0,0,24,1});
+        b.putShort((short) root.width()).putShort((short) root.height())
+                .putShort((short) (root.width()*254/960)).putShort((short) (root.height()*254/960));
+        b.putShort((short) 1).putShort((short) 1).putInt(3).put(new byte[]{0,0,24,2});
         b.put((byte) 24).put((byte) 0).putShort((short) 1).putInt(0);
         b.putInt(3).put((byte) 4).put((byte) 8).putShort((short) 256)
                 .putInt(0xff0000).putInt(0xff00).putInt(0xff).putInt(0);
+        b.put(new byte[]{1,0,0,0,0,0,0,0});
         return b.array();
     }
 

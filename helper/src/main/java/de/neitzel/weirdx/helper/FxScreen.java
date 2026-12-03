@@ -1,0 +1,189 @@
+package de.neitzel.weirdx.helper;
+
+import javafx.application.Platform;
+import javafx.scene.Scene;
+import javafx.scene.image.ImageView;
+import javafx.scene.image.PixelFormat;
+import javafx.scene.image.WritableImage;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.Pane;
+import javafx.stage.Stage;
+
+import java.util.concurrent.CountDownLatch;
+
+/** Presents one private display. Only events received by this scene enter the X event queues. */
+final class FxScreen {
+    /** Indicates that JavaFX accepted startup for this helper. */
+    private static volatile boolean running;
+
+    /** Parent EOF also stops startup or presentation in progress. */
+    private static volatile boolean stopping;
+
+    /** Virtual display whose pixels and events belong to this stage. */
+    private final VirtualDesktop desktop;
+
+    /** Native stage owned by the FX Application Thread. */
+    private final Stage stage = new Stage();
+
+    /** Presents pixels in logical X-screen coordinates. */
+    private final ImageView view = new ImageView();
+
+    /** FX-thread pixel destination, replaced when screen dimensions change. */
+    private WritableImage image;
+
+    /** Latest native scene size in logical units, sampled by the compositor. */
+    private volatile int width = 640, height = 480;
+
+    /** Starts the toolkit outside the IPC dispatcher on the first mapped window. */
+    static void show(VirtualDesktop desktop) {
+        Runnable open =
+                () -> {
+                    running = true;
+                    Platform.setImplicitExit(false);
+                    if (stopping) Platform.exit();
+                    else new FxScreen(desktop);
+                };
+        Thread.ofPlatform()
+                .daemon()
+                .name("X screen startup")
+                .uncaughtExceptionHandler(
+                        (thread, error) -> {
+                            System.err.println("Unable to start private JavaFX display");
+                            System.exit(1);
+                        })
+                .start(() -> Platform.startup(open));
+    }
+
+    /** Ends presentation when the private parent pipe closes. */
+    static void shutdown() {
+        stopping = true;
+        if (running) Platform.exit();
+    }
+
+    /** Installs stage-local mouse, key, focus and close handlers. */
+    private FxScreen(VirtualDesktop desktop) {
+        this.desktop = desktop;
+        view.setSmooth(false);
+        var scene = new Scene(new Pane(view), width, height);
+        stage.setTitle("WeirdX private display");
+        stage.setScene(scene);
+        scene.widthProperty().addListener((o, old, v) -> width = v.intValue());
+        scene.heightProperty().addListener((o, old, v) -> height = v.intValue());
+        scene.addEventHandler(MouseEvent.ANY, this::mouse);
+        scene.addEventHandler(KeyEvent.KEY_PRESSED, e -> desktop.key(keycode(e.getCode()), true));
+        scene.addEventHandler(KeyEvent.KEY_RELEASED, e -> desktop.key(keycode(e.getCode()), false));
+        stage.focusedProperty()
+                .addListener(
+                        (o, old, focused) -> {
+                            if (!focused) desktop.releaseInput();
+                        });
+        stage.setOnCloseRequest(
+                e -> {
+                    e.consume();
+                    desktop.closeScreen();
+                });
+        Thread.ofPlatform().daemon().name("X screen compositor").start(this::present);
+    }
+
+    /** Translates a scene-local mouse event into X core motion and button transitions. */
+    private void mouse(MouseEvent event) {
+        int x = (int) event.getSceneX(), y = (int) event.getSceneY();
+        var type = event.getEventType();
+        if (type == MouseEvent.MOUSE_MOVED || type == MouseEvent.MOUSE_DRAGGED) {
+            desktop.pointer(x, y, 6, 0);
+            return;
+        }
+        int button =
+                switch (event.getButton()) {
+                    case PRIMARY -> 1;
+                    case MIDDLE -> 2;
+                    case SECONDARY -> 3;
+                    default -> 0;
+                };
+        if (button != 0 && (type == MouseEvent.MOUSE_PRESSED || type == MouseEvent.MOUSE_RELEASED))
+            desktop.pointer(x, y, type == MouseEvent.MOUSE_PRESSED ? 4 : 5, button);
+    }
+
+    /**
+     * Composites damage off the FX thread and waits for each upload before taking another frame.
+     */
+    private void present() {
+        try {
+            while (!stopping) {
+                Thread.sleep(16);
+                desktop.resizeScreen(width, height);
+                VirtualDesktop.Frame frame = desktop.snapshot();
+                if (frame == null) continue;
+                var displayed = new CountDownLatch(1);
+                Platform.runLater(
+                        () -> {
+                            try {
+                                upload(frame);
+                            } finally {
+                                displayed.countDown();
+                            }
+                        });
+                displayed.await();
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Copies only the dirty rectangle into the current JavaFX image. */
+    private void upload(VirtualDesktop.Frame frame) {
+        if (frame.mapped() && !stage.isShowing()) stage.show();
+        else if (!frame.mapped() && stage.isShowing()) stage.hide();
+        if (image == null
+                || image.getWidth() != frame.width()
+                || image.getHeight() != frame.height()) {
+            image = new WritableImage(frame.width(), frame.height());
+            view.setImage(image);
+        }
+        var r = frame.region();
+        image.getPixelWriter()
+                .setPixels(
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        PixelFormat.getIntArgbInstance(),
+                        frame.pixels(),
+                        0,
+                        r.width);
+    }
+
+    /** Returns the pilot US core keycode for a native key, or zero for an unmapped key. */
+    private static int keycode(KeyCode key) {
+        int symbol =
+                switch (key) {
+                    case ENTER -> 0xff0d;
+                    case BACK_SPACE -> 0xff08;
+                    case TAB -> 0xff09;
+                    case ESCAPE -> 0xff1b;
+                    case SHIFT -> 0xffe1;
+                    case CONTROL -> 0xffe3;
+                    case ALT -> 0xffe9;
+                    case LEFT -> 0xff51;
+                    case UP -> 0xff52;
+                    case RIGHT -> 0xff53;
+                    case DOWN -> 0xff54;
+                    case DELETE -> 0xffff;
+                    case HOME -> 0xff50;
+                    case END -> 0xff57;
+                    case QUOTE -> 39;
+                    case BACK_QUOTE -> 96;
+                    default ->
+                            key.isFunctionKey() && key.getCode() >= 112 && key.getCode() <= 123
+                                    ? 0xffbe + key.getCode() - 112
+                                    : key.getCode() >= 32 && key.getCode() <= 126
+                                            ? Character.toLowerCase(key.getCode())
+                                            : -1;
+                };
+        for (int i = 0; i < CoreTables.US_KEYSYMS.length; i += 2)
+            if (CoreTables.US_KEYSYMS[i] == symbol) return 9 + i / 2;
+        return 0;
+    }
+}
