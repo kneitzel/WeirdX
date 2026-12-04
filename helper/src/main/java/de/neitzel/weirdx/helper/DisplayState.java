@@ -24,6 +24,9 @@ final class DisplayState {
     /** Per-property cap. Each live property counts toward the display-wide entry limit. */
     static final int PROPERTY_BYTES = 4096;
 
+    /** Entry cap allowing several GTK or Qt windows and their retained popup metadata. */
+    private static final int ROOTLESS_PROPERTY_LIMIT = 192;
+
     /** Control and formatting characters that cannot become local window chrome. */
     private static final java.util.regex.Pattern TITLE_CONTROLS =
             java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}]");
@@ -47,6 +50,7 @@ final class DisplayState {
     /** Constructs a display with a fixed presentation mode for its lifetime. */
     DisplayState(boolean visible, boolean rootless) {
         desktop = new VirtualDesktop(this, visible, rootless);
+        propertyLimit = rootless ? ROOTLESS_PROPERTY_LIMIT : 68;
     }
 
     /** A zero-sized entry represents a GC. The other entries own software raster storage. */
@@ -63,6 +67,9 @@ final class DisplayState {
 
     /** Window properties indexed by the window ID and property atom. */
     private final Map<Long, Property> properties = new LinkedHashMap<>();
+
+    /** Maximum simultaneous entries, with the same per-entry byte cap in each mode. */
+    private final int propertyLimit;
 
     /** Display-wide XID namespace, including the owning client prefix. */
     final Map<Integer, Drawable> resources = new HashMap<>();
@@ -237,7 +244,7 @@ final class DisplayState {
         size(q, 24 + ((bytes + 3) & ~3));
         long key = propertyKey(window.id, atom);
         Property previous = properties.get(key);
-        check(previous != null || properties.size() < 68, 11, 0);
+        check(previous != null || properties.size() < propertyLimit, 11, 0);
         if (previous != null && mode != 0) {
             check(previous.format == format && previous.type == type, 8, 0);
             check(previous.data.length + bytes <= PROPERTY_BYTES, 11, 0);

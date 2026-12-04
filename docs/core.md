@@ -41,6 +41,7 @@ lives in SSHAutoConnect under `prototypes/private-x11/verify-ui.sh`.
 | A1 | `CoreWireTest#generatedAuthorizationsRestrictAndRevokeClients` (private policy) |
 | H | `DisplayHelperTest` |
 | UI | SSHAutoConnect `IsolationTest` via `verify-ui.sh`; an application trace exercises a subset of the listed operation |
+| RP | SSHAutoConnect `IsolationTest#rootlessPopups` via `verify-ui.sh --rootless`; GTK and Qt run over trusted SSH X11 forwarding |
 
 ## Setup and connection lifetime
 
@@ -81,7 +82,7 @@ the tests column means the behavior has no executable case listed here.
 | 15 | [QueryTree](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryTree) | W: parent and bottom-to-top children | Reply / Window / — | B, W, S | Nested and InputOnly ordering cases |
 | 16 | [InternAtom](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:InternAtom) | W: predefined and bounded dynamic atoms | Reply / Alloc, Value / — | P, C | Full valid name space under helper quotas |
 | 17 | [GetAtomName](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GetAtomName) | W: atom name and padding | Reply / Atom / — | N | Successful long names and padding cases |
-| 18 | [ChangeProperty](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeProperty) | D: replace, prepend, append, 8/16/32-bit canonical storage | — / Alloc, Atom, Match, Value, Window / 28 | P | All format/order combinations, quota and invalid-mode matrix |
+| 18 | [ChangeProperty](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeProperty) | D: replace, prepend, append, 8/16/32-bit canonical storage and mode-specific entry budget | — / Alloc, Atom, Match, Value, Window / 28 | P, RP | All format/order combinations, quota and invalid-mode matrix |
 | 19 | [DeleteProperty](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:DeleteProperty) | D: delete and issue notification only if present | — / Atom, Window / 28 | P | Repeated deletion and all bad atom cases |
 | 20 | [GetProperty](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GetProperty) | D: typed slices and optional delete | Reply / Atom, Value, Window / 28 | P | All offset and type-mismatch boundary combinations |
 | 21 | [ListProperties](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ListProperties) | D: list property atoms | Reply / Window / — | P | Large lists at quota and stale window error paths |
@@ -89,13 +90,13 @@ the tests column means the behavior has no executable case listed here.
 | 23 | [GetSelectionOwner](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GetSelectionOwner) | D: lookup and cleanup on destruction/disconnect | Reply / Atom / — | C, L | Owner life cycle on root and retained resources |
 | 24 | [ConvertSelection](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ConvertSelection) | D: route conversion or ownerless failure | — / Atom, Window / 30,31 | C | Timestamp edge cases and diverse target/property combinations |
 | 25 | [SendEvent](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:SendEvent) | W/E: local routing, propagation, core event endian conversion | — / Value, Window / 2–34 | C, E | Exhaustive payload/propagation cases, extension events unsupported |
-| 26 | [GrabPointer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabPointer) | — | Reply / Cursor, Value, Window / 7,8 | — | Active pointer grab, confine-to, grab cursor, status and freeze |
-| 27 | [UngrabPointer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabPointer) | — | — / — / 7,8 | — | Release active pointer grab, timestamp and crossing events |
+| 26 | [GrabPointer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabPointer) | W: trusted asynchronous grab scoped to the client's active native window group | Reply / Cursor, Value, Window / 7,8 | RP | Viewport grabs, confinement, freeze and grab crossing notifications |
+| 27 | [UngrabPointer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabPointer) | W: release an owned rootless grab with timestamp validation | — / — / 7,8 | RP | Crossing notifications and exhaustive time-boundary tests |
 | 28 | [GrabButton](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabButton) | W: compatibility no-op | — / Access, Cursor, Value, Window / — | UI | Passive grab, conflict/validation, cursor confinement and activation |
 | 29 | [UngrabButton](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabButton) | W: compatibility no-op | — / Value, Window / — | UI | Release passive grabs by button/modifier and validate input |
-| 30 | [ChangeActivePointerGrab](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeActivePointerGrab) | — | — / Cursor, Value / — | — | Replace active grab mask and cursor |
-| 31 | [GrabKeyboard](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabKeyboard) | — | Reply / Value, Window / 9,10 | — | Active keyboard grab, mode/status, freeze and focus events |
-| 32 | [UngrabKeyboard](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabKeyboard) | — | — / — / 9,10 | — | Release active keyboard grab and thaw input |
+| 30 | [ChangeActivePointerGrab](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeActivePointerGrab) | W: replace the mask and cursor of an owned rootless grab | — / Cursor, Value / — | — | Dedicated cursor and mask replacement tests |
+| 31 | [GrabKeyboard](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabKeyboard) | W: trusted asynchronous grab scoped to the client's active native window group | Reply / Value, Window / 9,10 | RP | Viewport grabs, freeze and grab focus notifications |
+| 32 | [UngrabKeyboard](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabKeyboard) | W: release an owned rootless grab with timestamp validation | — / — / 9,10 | RP | Grab focus notifications and exhaustive time-boundary tests |
 | 33 | [GrabKey](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabKey) | — | — / Access, Value, Window / — | — | Passive key grabs, conflict rules and activation |
 | 34 | [UngrabKey](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabKey) | — | — / Value, Window / — | — | Release key/modifier grabs |
 | 35 | [AllowEvents](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:AllowEvents) | — | — / Value / — | — | Async/sync/replay transition on frozen devices |

@@ -66,6 +66,12 @@ final class VirtualDesktop {
     /** Native focus owner and the stage anchoring local pointer hit testing. */
     private Window nativeFocus, pointerStage;
 
+    /** Asynchronous X grabs scoped to the owning native window and its popups. */
+    private Grab pointerGrab, keyboardGrab;
+
+    /** Timestamps retained across releases for the two X input devices. */
+    private int pointerGrabTime, keyboardGrabTime;
+
     /** Whether the pointer most recently left a native surface for the local desktop. */
     private boolean pointerOutside;
 
@@ -123,6 +129,9 @@ final class VirtualDesktop {
 
         /** Window class and window-manager override attribute. */
         boolean inputOnly, overrideRedirect;
+
+        /** Managed window chosen for the current root-level popup mapping. */
+        Window popupOwner;
 
         /** Event masks stopped at this window during propagation. */
         int doNotPropagate;
@@ -201,6 +210,10 @@ final class VirtualDesktop {
         this.state = state;
         this.visible = visible;
         this.rootless = rootless;
+        if (rootless) {
+            pointerOutside = true;
+            lastWindow = 0;
+        }
         root = new Window(ROOT, 0, null, 640, 480);
         root.mapped = true;
         root.background = 0x65707a;
@@ -457,9 +470,14 @@ final class VirtualDesktop {
                                 .put(12, (byte) (mapped && w.overrideRedirect ? 1 : 0)));
         if (!mapped) {
             if (pointerStage == w) rootlessPointerExited(w);
+            w.popupOwner = null;
+            if (pointerGrab != null && !pointerGrab.valid()) pointerGrab = null;
+            if (keyboardGrab != null && !keyboardGrab.valid()) keyboardGrab = null;
             state.revertFocus();
             return;
         }
+        if (rootless && w.parent == root && w.overrideRedirect && !w.inputOnly)
+            w.popupOwner = findPopupOwner(w);
         expose(w);
         if (visible && !started && !w.inputOnly && w.viewable()) {
             started = true;
@@ -570,7 +588,16 @@ final class VirtualDesktop {
                     case 1 -> w.background = v;
                     case 3 -> w.borderColor = v;
                     case 4 -> w.bitGravity = v;
-                    case 9 -> w.overrideRedirect = v != 0;
+                    case 9 -> {
+                        boolean override = v != 0;
+                        if (w.overrideRedirect != override) {
+                            w.overrideRedirect = override;
+                            if (rootless && w.parent == root && w.mapped && !w.inputOnly) {
+                                w.popupOwner = override ? findPopupOwner(w) : null;
+                                changed(w);
+                            }
+                        }
+                    }
                     case 11 -> w.masks[slot] = v;
                     case 12 -> w.doNotPropagate = v;
                     case 13 -> {
@@ -936,6 +963,11 @@ final class VirtualDesktop {
                 return withData(b, name, 0, name.length);
             }
             case 25 -> sendEvent(q);
+            case 26, 31 -> {
+                return grab(slot, op == 26, q, b);
+            }
+            case 27, 32 -> ungrab(slot, op == 27, q);
+            case 30 -> changePointerGrab(slot, q);
             case 38 -> {
                 size(q, 8);
                 var w = window(id);
@@ -1447,7 +1479,7 @@ final class VirtualDesktop {
     /** Returns the innermost mapped window beneath the virtual pointer. */
     private Window underPointer() {
         if (pointerOutside) return root;
-        Window current = managed(pointerStage) ? pointerStage : root, child;
+        Window current = nativeOwner(pointerStage) != null ? pointerStage : root, child;
         while ((child = childAt(current, pointerX, pointerY)) != null) current = child;
         return current;
     }
@@ -1470,6 +1502,10 @@ final class VirtualDesktop {
 
     /** Resolves the virtual pointer's cursor without reading or moving the host pointer. */
     synchronized VirtualCursor.Image cursorImage() {
+        if (pointerGrab != null
+                && pointerGrab.cursor() != null
+                && pointerGrab.anchor() == nativeOwner(pointerStage))
+            return pointerGrab.cursor().image();
         for (Window w = underPointer(); w != null; w = w.parent) {
             if (w.cursor != null) return w.cursor.image();
         }
@@ -1478,38 +1514,49 @@ final class VirtualDesktop {
 
     /** Delivers a core input event with coordinates relative to the selecting window. */
     private void input(Window target, int mask, int type, int detail, boolean propagate) {
+        input(target, mask, type, detail, propagate, 0);
+    }
+
+    /** Reports ordinary delivery, optionally only to the client that owns a grab. */
+    private boolean input(Window target, int mask, int type, int detail, boolean propagate, int only) {
         boolean protectedInput = target != null && !state.security.restricted(target.owner);
         Window child = null;
         for (Window w = target; w != null; child = w, w = w.parent) {
-            boolean sent = false;
+            boolean selected = false, delivered = false;
             for (int slot = 1; slot < w.masks.length; slot++) {
                 if ((w.masks[slot] & mask) == 0) continue;
                 if (protectedInput && state.security.restricted(slot)) continue;
-                int id = w.id, sub = child == null ? 0 : child.id;
-                int x = pointerX - w.ax(), y = pointerY - w.ay();
-                send(
-                        slot,
-                        type,
-                        detail,
-                        e -> {
-                            e.putInt(4, time())
-                                    .putInt(8, ROOT)
-                                    .putInt(12, id)
-                                    .putInt(16, sub)
-                                    .putShort(20, (short) pointerX)
-                                    .putShort(22, (short) pointerY)
-                                    .putShort(24, (short) x)
-                                    .putShort(26, (short) y)
-                                    .putShort(28, (short) modifiers);
-                            if (type == 7 || type == 8) e.put(31, (byte) 3);
-                            else e.put(30, (byte) 1);
-                        });
-                sent = true;
+                selected = true;
+                if (only != 0 && only != slot) continue;
+                sendInput(slot, w, child, type, detail);
+                delivered = true;
             }
-            if (sent || !propagate) break;
+            if (selected || !propagate) return delivered;
             mask &= ~w.doNotPropagate;
             if (mask == 0) break;
         }
+        return false;
+    }
+
+    /** Encodes a core input event relative to the recipient window. */
+    private void sendInput(int slot, Window window, Window child, int type, int detail) {
+        send(
+                slot,
+                type,
+                detail,
+                e -> {
+                    e.putInt(4, time())
+                            .putInt(8, ROOT)
+                            .putInt(12, window.id)
+                            .putInt(16, child == null ? 0 : child.id)
+                            .putShort(20, (short) pointerX)
+                            .putShort(22, (short) pointerY)
+                            .putShort(24, (short) (pointerX - window.ax()))
+                            .putShort(26, (short) (pointerY - window.ay()))
+                            .putShort(28, (short) modifiers);
+                    if (type == 7 || type == 8) e.put(31, (byte) 3);
+                    else e.put(30, (byte) 1);
+                });
     }
 
     /** Applies the virtual button map to input from the local FX scene. */
@@ -1544,7 +1591,7 @@ final class VirtualDesktop {
 
     /** Sends local input from one native stage into its own X window tree. */
     synchronized void rootlessPointer(Window stage, int x, int y, int type, int physicalButton) {
-        if (!managed(stage)) return;
+        if (nativeOwner(stage) == null) return;
         int button = devices.button(physicalButton);
         if (button == 0 && type != 6) return;
         pointerStage = stage;
@@ -1568,7 +1615,7 @@ final class VirtualDesktop {
         input(windows.get(lastWindow), 32, 8, 3, false);
         pointerStage = null;
         pointerOutside = true;
-        lastWindow = ROOT;
+        lastWindow = 0;
     }
 
     /** Dispatches input from the current pointer position and stage. */
@@ -1582,16 +1629,25 @@ final class VirtualDesktop {
         int bit = button >= 1 && button <= 5 ? 1 << (7 + button) : 0;
         if (type == 6) {
             int motion = 64 | ((modifiers & 0x1f00) != 0 ? 8192 : 0) | (modifiers & 0x1f00);
-            input(target, motion, 6, 0, true);
+            pointerInput(target, motion, 6, 0);
         } else if (type == 4) {
             pressed.put(-button, target.id);
-            input(target, 4, 4, button, true);
+            pointerInput(target, 4, 4, button);
             modifiers |= bit;
         } else {
             Integer id = pressed.remove(-button);
-            if (id != null) input(windows.get(id), 8, 5, button, true);
+            if (id != null) {
+                boolean grabbed = pointerGrab != null && pointerGrab.anchor() == nativeOwner(pointerStage);
+                pointerInput(grabbed ? target : windows.get(id), 8, 5, button);
+            }
             modifiers &= ~bit;
         }
+    }
+
+    /** Routes a pointer transition through the grab only on its native owner. */
+    private void pointerInput(Window target, int mask, int type, int detail) {
+        if (!grabInput(pointerGrab, nativeOwner(pointerStage), target, mask, type, detail))
+            input(target, mask, type, detail, true);
     }
 
     /** Routes an X keycode to the focused window and pairs releases with their presses. */
@@ -1612,9 +1668,10 @@ final class VirtualDesktop {
         if (nativeFocus != stage || !managed(stage)) return;
         Window target =
                 state.focus == 1
-                        ? (pointerStage == stage ? underPointer() : stage)
+                        ? (nativeOwner(pointerStage) == stage ? underPointer() : stage)
                         : windows.get(state.focus);
-        if (toplevel(target) == stage || !down) dispatchKey(code, down, target);
+        if (nativeOwner(toplevel(target)) != stage) target = null;
+        dispatchKey(code, down, target);
     }
 
     /** Routes a key to its selected X window and keeps releases paired with presses. */
@@ -1625,7 +1682,9 @@ final class VirtualDesktop {
             Integer id = pressed.remove(code);
             target = id == null ? null : windows.get(id);
         }
-        input(target, down ? 1 : 2, down ? 2 : 3, code, true);
+        int mask = down ? 1 : 2, type = down ? 2 : 3;
+        if (!grabInput(keyboardGrab, nativeFocus, target, mask, type, code))
+            input(target, mask, type, code, true);
         modifiers = (modifiers & 0x1f00) | devices.modifiers(pressed.keySet());
     }
 
@@ -1667,6 +1726,151 @@ final class VirtualDesktop {
                 && !window.overrideRedirect;
     }
 
+    /** Resolves a presented surface to its managed native owner. */
+    private Window nativeOwner(Window window) {
+        if (managed(window)) return window;
+        if (window == null
+                || window.parent != root
+                || !window.overrideRedirect
+                || !window.mapped
+                || window.inputOnly
+                || windows.get(window.id) != window)
+            return null;
+        return managed(window.popupOwner) ? window.popupOwner : null;
+    }
+
+    /** Associates an override-redirect popup only with a window of its own X connection. */
+    private Window findPopupOwner(Window popup) {
+        Window explicit = windows.get(state.transientFor(popup.id));
+        if (managed(explicit) && explicit.owner == popup.owner) return explicit;
+        Window pointer = nativeOwner(pointerStage);
+        if (pointer != null && pointer.owner == popup.owner) return pointer;
+        if (managed(nativeFocus) && nativeFocus.owner == popup.owner) return nativeFocus;
+        for (Window candidate : root.children.reversed())
+            if (managed(candidate) && candidate.owner == popup.owner) return candidate;
+        return null;
+    }
+
+    /** Keeps deliberately off-screen grab-transfer windows out of the host desktop. */
+    private static boolean outsidePopupArea(Window popup, Window owner) {
+        return popup.ax() + popup.width() + popup.border <= Math.min(0, owner.ax())
+                || popup.ay() + popup.height() + popup.border <= Math.min(0, owner.ay());
+    }
+
+    /** One asynchronous device grab and the native surface group from which input is allowed. */
+    private record Grab(
+            Window window, Window anchor, boolean ownerEvents, int mask, VirtualCursor cursor) {
+        /** Grabs are cancelled when either endpoint becomes unviewable. */
+        boolean valid() {
+            return window.viewable() && anchor.viewable();
+        }
+    }
+
+    /** Admits a grab only for the client's own active native window group. */
+    private byte[] grab(int slot, boolean pointer, ByteBuffer q, ByteBuffer reply) throws ProtocolError {
+        check(rootless, 1, 0);
+        size(q, pointer ? 24 : 16);
+        int ownerEvents = Byte.toUnsignedInt(q.get(1));
+        Window window = window(q.getInt(4));
+        int modes = pointer ? 10 : 12;
+        int pointerMode = Byte.toUnsignedInt(q.get(modes));
+        int keyboardMode = Byte.toUnsignedInt(q.get(modes + 1));
+        check(ownerEvents <= 1, 2, ownerEvents);
+        check(pointerMode == 1, 2, pointerMode);
+        check(keyboardMode == 1, 2, keyboardMode);
+        int mask = pointer ? u16(q, 8) : 3;
+        var cursor = pointer ? grabCursor(q.getInt(16), slot) : null;
+        if (pointer) {
+            check((mask & ~0x7ffc) == 0, 2, mask);
+            check(q.getInt(12) == 0, 2, q.getInt(12));
+        }
+        Window top = toplevel(window);
+        Window anchor = nativeOwner(top);
+        if (anchor == null
+                && top != null
+                && top.overrideRedirect
+                && managed(nativeFocus)
+                && nativeFocus.owner == slot)
+            anchor = nativeFocus;
+        Grab previous = pointer ? pointerGrab : keyboardGrab;
+        int now = time(), timestamp = q.getInt(pointer ? 20 : 8);
+        if (timestamp == 0) timestamp = now;
+        int last = pointer ? pointerGrabTime : keyboardGrabTime;
+        int status = 0;
+        if (window.owner != slot
+                || anchor == null
+                || anchor.owner != slot
+                || !window.viewable()
+                || (nativeFocus != anchor && nativeOwner(pointerStage) != anchor)) status = 3;
+        else if (previous != null && previous.window().owner != slot) status = 1;
+        else if (!validGrabTime(timestamp, last, now)) status = 2;
+        else {
+            var next = new Grab(window, anchor, ownerEvents == 1, mask, cursor);
+            if (pointer) {
+                pointerGrab = next;
+                pointerGrabTime = timestamp;
+            } else {
+                keyboardGrab = next;
+                keyboardGrabTime = timestamp;
+            }
+        }
+        return reply.put(1, (byte) status).array();
+    }
+
+    /** Checks a signed difference on the wrapping X server clock. */
+    private static boolean validGrabTime(int timestamp, int last, int now) {
+        return timestamp - now <= 0 && (last == 0 || timestamp - last >= 0);
+    }
+
+    /** Resolves only a cursor allocated by the grab owner. */
+    private VirtualCursor grabCursor(int id, int slot) throws ProtocolError {
+        if (id == 0) return null;
+        var cursor = cursors.get(id);
+        check(id >>> 21 == slot && cursor != null, 6, id);
+        return cursor;
+    }
+
+    /** Releases a grab only on request of its owner within the valid time interval. */
+    private void ungrab(int slot, boolean pointer, ByteBuffer q) throws ProtocolError {
+        check(rootless, 1, 0);
+        size(q, 8);
+        Grab grab = pointer ? pointerGrab : keyboardGrab;
+        int now = time(), timestamp = q.getInt(4);
+        if (grab == null
+                || grab.window().owner != slot
+                || !validGrabTime(timestamp == 0 ? now : timestamp,
+                        pointer ? pointerGrabTime : keyboardGrabTime, now)) return;
+        if (pointer) pointerGrab = null;
+        else keyboardGrab = null;
+    }
+
+    /** Updates an active pointer grab's mask and cursor without changing its native scope. */
+    private void changePointerGrab(int slot, ByteBuffer q) throws ProtocolError {
+        check(rootless, 1, 0);
+        size(q, 16);
+        var cursor = grabCursor(q.getInt(4), slot);
+        int mask = u16(q, 12), now = time(), timestamp = q.getInt(8);
+        check((mask & ~0x7ffc) == 0, 2, mask);
+        if (pointerGrab != null
+                && pointerGrab.window().owner == slot
+                && validGrabTime(timestamp == 0 ? now : timestamp, pointerGrabTime, now))
+            pointerGrab =
+                    new Grab(pointerGrab.window(), pointerGrab.anchor(),
+                            pointerGrab.ownerEvents(), mask, cursor);
+    }
+
+    /** Delivers grabbed input exclusively within the originating native surface group. */
+    private boolean grabInput(Grab grab, Window anchor, Window target, int mask, int type, int detail) {
+        if (grab == null || grab.anchor() != anchor || !grab.valid()) return false;
+        int slot = grab.window().owner;
+        if (target != null && state.security.restricted(slot)
+                && !state.security.restricted(target.owner)) return false;
+        if (grab.ownerEvents() && input(target, mask, type, detail, true, slot)) return true;
+        if ((grab.mask() & mask) != 0)
+            sendInput(slot, grab.window(), pointerChild(grab.window()), type, detail);
+        return true;
+    }
+
     /**
      * Reconciles native focus without letting remote X focus redirect host input to another stage.
      */
@@ -1680,6 +1884,8 @@ final class VirtualDesktop {
             }
         } else if (nativeFocus == window) {
             releaseInput();
+            if (pointerGrab != null && pointerGrab.anchor() == window) pointerGrab = null;
+            if (keyboardGrab != null && keyboardGrab.anchor() == window) keyboardGrab = null;
             nativeFocus = null;
             state.focusFromNativeWindow(0);
         }
@@ -1730,13 +1936,14 @@ final class VirtualDesktop {
             int width,
             int height,
             boolean modal,
+            boolean popup,
             Frame frame,
             VirtualCursor.Image cursor) {
         /** Keeps presentation metadata without retaining an uploaded pixel array. */
         Surface withoutFrame() {
             return frame == null
                     ? this
-                    : new Surface(window, owner, title, x, y, width, height, modal, null, cursor);
+                    : new Surface(window, owner, title, x, y, width, height, modal, popup, null, cursor);
         }
     }
 
@@ -1744,7 +1951,12 @@ final class VirtualDesktop {
     synchronized java.util.List<Surface> snapshotRootless() {
         var surfaces = new ArrayList<Surface>();
         for (Window w : root.children) {
-            if (!managed(w)) continue;
+            Window anchor = nativeOwner(w);
+            if (anchor == null || (anchor != w && outsidePopupArea(w, anchor))) {
+                w.surfaceDirty = true;
+                continue;
+            }
+            boolean popup = anchor != w;
             Frame frame = null;
             int width = w.width(), height = w.height();
             if (w.surfaceDirty) {
@@ -1771,10 +1983,10 @@ final class VirtualDesktop {
                             : w.cursor != null
                                     ? w.cursor.image()
                                     : root.cursor == null ? null : root.cursor.image();
-            Window owner = transientOwner(w);
+            Window owner = popup ? anchor : transientOwner(w);
             int modalAtom = atomId("_NET_WM_STATE_MODAL");
             boolean modal =
-                    owner != null
+                    !popup && owner != null
                             && owner.owner == w.owner
                             && modalAtom != 0
                             && state.hasAtom(w.id, atomId("_NET_WM_STATE"), modalAtom);
@@ -1783,11 +1995,12 @@ final class VirtualDesktop {
                             w,
                             owner,
                             state.windowTitle(w.id),
-                            w.x,
-                            w.y,
+                            popup ? w.ax() - anchor.ax() : w.x,
+                            popup ? w.ay() - anchor.ay() : w.y,
                             width,
                             height,
                             modal,
+                            popup,
                             frame,
                             cursor));
         }

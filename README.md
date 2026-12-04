@@ -37,7 +37,7 @@ are set when the destination's event is queued.
 | Work per scheduler turn | One frame per client, FIFO lock at the adapter. One in-flight request and bounded reply per client. SSH reads and writes happen outside that lock. |
 | Pixmaps and GCs combined | 128 |
 | Pixmap storage | 4 MiB total, checked using 64-bit multiplication before allocation |
-| Window properties | 68 entries across the display, 4 KiB per entry. Formats 8/16/32 and replace, prepend and append modes. |
+| Window properties | 68 entries on a virtual screen or 192 in rootless mode, 4 KiB per entry. Formats 8/16/32 and replace, prepend and append modes. |
 | Windows | 128 including root, 3 Mi pixels combined. Initial screen 640 × 480 logical pixels, resize range 32 × 32 to 1920 × 1080 subject to the pixel budget. |
 | Atoms, fonts, cursors and colormaps | Up to 512 atom table entries, 128 combined font and cursor IDs, and 32 colormaps including the default map. |
 | Input queues | Up to 256 events per client. Overflow closes that channel. |
@@ -82,13 +82,23 @@ while local Stage placement stays local. Closing a stage sends
 `WM_DELETE_WINDOW` to that X window. If the client omits the protocol, the
 helper destroys the selected X window. Unmapping or destroying a window hides
 its native stage. The local presentation owns root window management.
-Override-redirect popups, a separate X window manager, and a complete
-EWMH window manager are outside this mode.
+
+Root-level override-redirect windows belonging to a managed window appear as
+undecorated native JavaFX popups positioned relative to its drawable. They
+follow the owner when it moves locally and close when the X client unmaps or
+destroys them. Trusted clients can use asynchronous pointer and keyboard
+grabs for menus. Input remains scoped to the client's own active stage and
+its popups. Untrusted forwarding retains its existing input policy.
+Synchronous grabs, pointer confinement, standalone popups without a
+managed owner, a separate X window manager, and complete EWMH support
+remain open.
 
 The core uses java.base. The helper adds java.desktop for offscreen drawing
 and the packaged JavaFX graphics modules for presentation. The native SSH/UI
 qualification runs in the sibling SSHAutoConnect checkout with
-`prototypes/private-x11/verify-ui.sh`.
+`prototypes/private-x11/verify-ui.sh --rootless`. The real GTK 3 and Qt 5
+clients exercise menu activation, Escape, clicking outside the menu, and
+tooltip hover and dismissal at 1× and 2×.
 
 ## X11 SECURITY
 

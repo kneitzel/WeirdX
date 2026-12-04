@@ -6,6 +6,7 @@ import de.neitzel.weirdx.helper.VirtualDesktop.Surface;
 import de.neitzel.weirdx.helper.VirtualDesktop.Window;
 
 import javafx.application.Platform;
+import javafx.beans.InvalidationListener;
 import javafx.scene.Scene;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
@@ -14,6 +15,7 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
 import javafx.stage.Modality;
+import javafx.stage.Popup;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 
@@ -29,6 +31,9 @@ final class RootlessScreen {
 
     /** Native stages indexed by exact X window lifetime, confined to the FX thread. */
     private Map<Window, NativeWindow> visible = new IdentityHashMap<>();
+
+    /** Undecorated popup surfaces belonging to the currently presented native stages. */
+    private Map<Window, NativePopup> popups = new IdentityHashMap<>();
 
     /** Starts a single compositor for every stage served by the helper. */
     RootlessScreen(VirtualDesktop desktop) {
@@ -64,13 +69,36 @@ final class RootlessScreen {
     /** Reconciles mapped surfaces and removes stages whose X window is no longer viewable. */
     private void apply(List<Surface> surfaces) {
         var index = new IdentityHashMap<Window, Surface>();
-        for (var surface : surfaces) index.put(surface.window(), surface);
+        for (var surface : surfaces)
+            if (!surface.popup()) index.put(surface.window(), surface);
         var next = new IdentityHashMap<Window, NativeWindow>();
-        for (var surface : surfaces) presentWindow(surface, index, next);
+        for (var surface : surfaces)
+            if (!surface.popup()) presentWindow(surface, index, next);
+        presentPopups(surfaces, next);
         for (var entry : visible.entrySet()) {
             if (!next.containsKey(entry.getKey())) entry.getValue().stage.hide();
         }
         visible = next;
+    }
+
+    /** Applies client-owned popups in X stacking order after creating their native owners. */
+    private void presentPopups(List<Surface> surfaces, Map<Window, NativeWindow> stages) {
+        var next = new IdentityHashMap<Window, NativePopup>();
+        for (var surface : surfaces) {
+            if (!surface.popup()) continue;
+            var owner = stages.get(surface.owner());
+            if (owner == null) continue;
+            var popup = popups.get(surface.window());
+            if (popup == null || popup.owner != owner) {
+                if (popup != null) popup.hide();
+                popup = new NativePopup(owner, surface.window(), popup == null ? null : popup.image);
+            }
+            popup.update(surface);
+            next.put(surface.window(), popup);
+        }
+        for (var entry : popups.entrySet())
+            if (!next.containsKey(entry.getKey())) entry.getValue().hide();
+        popups = next;
     }
 
     /** Opens the transient owner first so initOwner establishes the native relationship. */
@@ -148,24 +176,7 @@ final class RootlessScreen {
                         event.consume();
                         desktop.closeRootless(key);
                     });
-            scene.addEventHandler(
-                    MouseEvent.ANY,
-                    event ->
-                            mouse(
-                                    event,
-                                    (px, py, type, button) ->
-                                            desktop.rootlessPointer(key, px, py, type, button)));
-            scene.addEventHandler(
-                    MouseEvent.MOUSE_EXITED, event -> desktop.rootlessPointerExited(key));
-            scene.addEventHandler(
-                    ScrollEvent.SCROLL,
-                    event -> {
-                        if (event.getDeltaY() == 0) return;
-                        int button = event.getDeltaY() > 0 ? 4 : 5;
-                        int px = (int) event.getSceneX(), py = (int) event.getSceneY();
-                        desktop.rootlessPointer(key, px, py, 4, button);
-                        desktop.rootlessPointer(key, px, py, 5, button);
-                    });
+            bindPointer(scene, key);
             scene.addEventHandler(
                     KeyEvent.KEY_PRESSED,
                     event -> desktop.rootlessKey(key, keycode(event.getCode()), true));
@@ -263,6 +274,94 @@ final class RootlessScreen {
                             fitScene();
                         }
                     });
+        }
+    }
+
+    /** Wires physical pointer events from one native surface to its matching X drawable. */
+    private void bindPointer(Scene scene, Window key) {
+        scene.addEventHandler(
+                MouseEvent.ANY,
+                event ->
+                        mouse(
+                                event,
+                                (x, y, type, button) ->
+                                        desktop.rootlessPointer(key, x, y, type, button)));
+        scene.addEventHandler(MouseEvent.MOUSE_EXITED, event -> desktop.rootlessPointerExited(key));
+        scene.addEventHandler(
+                ScrollEvent.SCROLL,
+                event -> {
+                    if (event.getDeltaY() == 0) return;
+                    int button = event.getDeltaY() > 0 ? 4 : 5;
+                    int x = (int) event.getSceneX(), y = (int) event.getSceneY();
+                    desktop.rootlessPointer(key, x, y, 4, button);
+                    desktop.rootlessPointer(key, x, y, 5, button);
+                });
+    }
+
+    /** An unadorned native window whose visibility and size are controlled by the X client. */
+    private final class NativePopup {
+        /** Owner stage that supplies native placement and keyboard focus. */
+        final NativeWindow owner;
+
+        /** Local popup and its retained pixel surface. */
+        final Popup popup = new Popup();
+        final ImageView view = new ImageView();
+        WritableImage image;
+
+        /** Logical offset from the native owner's drawable. */
+        int x, y;
+
+        /** Repositions only the native popup when the host owner moves. */
+        final InvalidationListener moved = observable -> position();
+
+        /** Creates a decoration-free popup that lets the X toolkit handle dismissal. */
+        NativePopup(NativeWindow owner, Window key, WritableImage previous) {
+            this.owner = owner;
+            image = previous;
+            view.setImage(image);
+            view.setSmooth(false);
+            popup.getContent().add(view);
+            popup.setHideOnEscape(false);
+            popup.setAutoHide(false);
+            bindPointer(popup.getScene(), key);
+            owner.stage.xProperty().addListener(moved);
+            owner.stage.yProperty().addListener(moved);
+        }
+
+        /** Applies the latest position, drawable and cursor of this mapped X popup. */
+        void update(Surface surface) {
+            x = surface.x();
+            y = surface.y();
+            if (surface.frame() != null) {
+                if (image == null
+                        || image.getWidth() != surface.width()
+                        || image.getHeight() != surface.height()) {
+                    image = new WritableImage(surface.width(), surface.height());
+                    view.setImage(image);
+                }
+                copyPixels(image, surface.frame());
+            }
+            popup.getScene().setCursor(fxCursor(surface.cursor()));
+            position();
+        }
+
+        /** Places the popup relative to the drawable in native desktop coordinates. */
+        private void position() {
+            var origin = owner.view.localToScreen(0, 0);
+            if (origin == null) return;
+            double left = origin.getX() + x, top = origin.getY() + y;
+            if (!popup.isShowing()) popup.show(owner.stage, left, top);
+            else {
+                popup.setAnchorX(left);
+                popup.setAnchorY(top);
+            }
+        }
+
+        /** Hides this popup and discards its native movement listeners. */
+        void hide() {
+            owner.stage.xProperty().removeListener(moved);
+            owner.stage.yProperty().removeListener(moved);
+            popup.hide();
         }
     }
 }
