@@ -178,7 +178,9 @@ jobs:
             "SSHAutoConnect-WeirdX-$GITHUB_REF_NAME-windows-x64.zip"
           )
           source_archive="WeirdX-$GITHUB_REF_NAME-sources.zip"
-          git archive --format=zip --prefix="weirdx-${GITHUB_REF_NAME#v}/" --output="$source_archive" HEAD
+          source_prefix="weirdx-${GITHUB_REF_NAME#v}/"
+          git -C "$GITHUB_WORKSPACE" archive --format=zip --prefix="$source_prefix" HEAD > "$source_archive"
+          unzip -p "$source_archive" "${source_prefix}pom.xml" >/dev/null
           assets+=("$source_archive")
           for asset in "${assets[@]}"; do
             test -s "$asset"
