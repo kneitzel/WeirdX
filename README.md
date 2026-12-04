@@ -9,6 +9,15 @@ X11 clients over private pipes and presents a virtual screen or separate native
 JavaFX windows. Build from the repository root with JDK 25.0.5.1 and
 `./mvnw clean verify`. No local display is required.
 
+## Maven snapshots
+
+GitHub Actions verifies pull requests and publishes the parent POM, core and
+helper JARs from `main` after the reactor passes. The parent snapshot includes
+a ZIP archive with the `sources` classifier containing the exact source commit,
+including build scripts and notices. The publishing step reads the
+`GITEA_MAVEN_TOKEN` repository secret.
+[Gitea Maven package registry](https://gitea.neitzel.de/konrad/-/packages?type=maven)
+
 ## Private display process
 
 The core module validates X11 setup. The helper packages a fixed native
