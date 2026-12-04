@@ -72,6 +72,26 @@ and the packaged JavaFX graphics modules for presentation. The native SSH/UI
 qualification runs in the sibling SSHAutoConnect checkout with
 `prototypes/private-x11/verify-ui.sh`.
 
+## X11 SECURITY
+
+Trusted clients can discover SECURITY 1.0, generate MIT-MAGIC-COOKIE-1
+authorizations, subscribe to expiry and revocation, and revoke an authorization.
+The helper binds trust at setup. Idle expiry starts at generation and restarts
+when the last connection using the authorization closes. A revocation retires
+resources immediately and rejects further requests and setup with that cookie.
+An SSH client uses the parent adapter to translate its proxy cookie to the
+display's configured authorization.
+
+The untrusted policy checks supported requests before dispatch. It hides
+SECURITY management, blocks changes to global input and server controls, and
+protects trusted resources. The root property list is empty for untrusted
+clients, and they cannot read its image. Clients authorized as untrusted can
+share selections and resources with one another. Window-tree and geometry
+metadata are available for interoperability. The policy currently uses a
+zeroed key vector, allows only direct SendEvent to untrusted windows and
+rejects device grabs. Application groups and XC-QUERY-SECURITY-1 are open.
+[SECURITY specification](https://xorg.freedesktop.org/archive/X11R7.7/doc/xextproto/security.html)
+
 ## Upstream and maintenance
 
 The [original tarball](https://deb.debian.org/debian/pool/main/w/weirdx/weirdx_1.0.32.orig.tar.gz)

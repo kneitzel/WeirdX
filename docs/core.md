@@ -36,6 +36,8 @@ lives in SSHAutoConnect under `prototypes/private-x11/verify-ui.sh`.
 | M | `CoreWireTest#windowRedirects` |
 | G | `CoreWireTest#rasterFunctionsAndClipping` |
 | N | `CoreWireTest#typedResourceErrors` |
+| V | `CoreWireTest#bitmapCursorLifecycle` |
+| A1 | `CoreWireTest#generatedAuthorizationsRestrictAndRevokeClients` (private policy) |
 | H | `DisplayHelperTest` |
 | UI | SSHAutoConnect `IsolationTest` via `verify-ui.sh`; an application trace exercises a subset of the listed operation |
 
@@ -153,13 +155,13 @@ the tests column means the behavior has no executable case listed here.
 | 90 | [StoreNamedColor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:StoreNamedColor) | W/T: Access for writing a known named color | — / Access, Colormap, Name, Value / — | — | Writable colormap changes and exact flags/pixel/name error precedence |
 | 91 | [QueryColors](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryColors) | W/T: retrieve TrueColor RGB components | Reply / Colormap, Value / — | F | Successful readback over multiple pixels and invalid masks/values |
 | 92 | [LookupColor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:LookupColor) | W/T: lookup local RGB name and derive screen approximation | Reply / Colormap, Name / — | F | Name variants and quantization for more colors |
-| 93 | [CreateCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:CreateCursor) | — | — / Alloc, IDChoice, Match, Pixmap / — | — | Bitmap cursor, mask and hotspot validation plus rendering |
+| 93 | [CreateCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:CreateCursor) | W: copied bitmap and optional mask in the FX scene | — / Alloc, IDChoice, Match, Pixmap / — | V | Oversize transform and asynchronous display verification across platforms |
 | 94 | [CreateGlyphCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:CreateGlyphCursor) | W: virtual cursor XID | — / Alloc, Font, IDChoice, Value / — | UI | Glyph and mask validation and native cursor rendering |
-| 95 | [FreeCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:FreeCursor) | W: drop virtual cursor XID | — / Cursor / — | N, UI | Deferred release while assigned to a window or grab |
-| 96 | [RecolorCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:RecolorCursor) | W: validate virtual cursor XID | — / Cursor / — | — | Retain colors and update displayed cursor |
-| 97 | [QueryBestSize](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryBestSize) | — | Reply / Drawable, Match, Value / — | — | Cursor, tile and stipple preferred dimensions |
-| 98 | [QueryExtension](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryExtension) | D: report extensions absent | Reply / — / — | I | Extension-specific semantics outside core, malformed padding cases |
-| 99 | [ListExtensions](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ListExtensions) | W: empty extension list | Reply / — / — | I | Advertising extensions outside core |
+| 95 | [FreeCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:FreeCursor) | W: drop virtual cursor XID | — / Cursor / — | N, V, UI | Hold/release through active grabs |
+| 96 | [RecolorCursor](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:RecolorCursor) | W: update bitmap colors | — / Cursor / — | V | Glyph colors and visible pixel assertion |
+| 97 | [QueryBestSize](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryBestSize) | W: bounded cursor size and software tile/stipple dimensions | Reply / Drawable, Match, Value / — | V | Larger platform-dependent native cursor dimensions |
+| 98 | [QueryExtension](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryExtension) | D: advertise SECURITY to trusted clients | Reply / — / — | I, A1 | Other extensions absent, malformed padding cases |
+| 99 | [ListExtensions](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ListExtensions) | D: list SECURITY for trusted clients, empty for untrusted | Reply / — / — | I, A1 | Other extensions absent |
 | 100 | [ChangeKeyboardMapping](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeKeyboardMapping) | W/I: change bounded keysym map and broadcast | — / Alloc, Value / 34 | I | All width/resizing and MappingNotify sequences |
 | 101 | [GetKeyboardMapping](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GetKeyboardMapping) | W/I: get current virtual keysyms | Reply / Value / — | I | All range errors and mapping widths |
 | 102 | [ChangeKeyboardControl](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:ChangeKeyboardControl) | — | — / Match, Value / — | — | Virtual keyboard repeat, LEDs and bell controls |

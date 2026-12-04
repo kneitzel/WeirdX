@@ -39,9 +39,9 @@ public final class DisplayHelper {
             throws IOException {
         if (in.readInt() != VERSION) throw new IOException("Unsupported private display protocol");
         byte[] cookie = new byte[16];
+        var display = new DisplayState(visible);
         try {
             in.readFully(cookie);
-            var display = new DisplayState(visible);
             var clients = new Client[CLIENTS + 1];
             byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
             out.writeInt(VERSION);
@@ -57,15 +57,13 @@ public final class DisplayHelper {
                 byte[] response;
                 try {
                     synchronized (display.desktop) {
+                        display.security.expire();
                         response =
                                 switch (type) {
                                     case OPEN -> {
                                         if (length != Setup.SIZE || clients[slot] != null)
                                             throw new IOException("Invalid client open");
-                                        Setup.verify(
-                                                new DataInputStream(
-                                                        new ByteArrayInputStream(frame)),
-                                                cookie);
+                                        display.security.admit(slot, frame, cookie);
                                         var client = new Client(Setup.order(frame[0]));
                                         clients[slot] = client;
                                         display.desktop.open(slot, client.order);
@@ -75,6 +73,7 @@ public final class DisplayHelper {
                                     case REQUEST -> {
                                         var client = clients[slot];
                                         if (client == null) throw new IOException("Unknown client");
+                                        display.security.requireLive(slot);
                                         display.desktop.beginRequest(slot, ++client.sequence);
                                         byte[] reply =
                                                 display.reply(
@@ -86,6 +85,7 @@ public final class DisplayHelper {
                                     case EVENTS -> {
                                         if (length != 0 || clients[slot] == null)
                                             throw new IOException("Invalid event poll");
+                                        display.security.requireLive(slot);
                                         yield display.desktop.eventsAndReply(
                                                 slot, VirtualDesktop.EMPTY);
                                     }
@@ -115,6 +115,7 @@ public final class DisplayHelper {
             }
         } finally {
             Arrays.fill(cookie, (byte) 0);
+            display.security.clear();
         }
     }
 

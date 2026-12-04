@@ -1,6 +1,8 @@
 package de.neitzel.weirdx.helper;
 
 import javafx.application.Platform;
+import javafx.scene.Cursor;
+import javafx.scene.ImageCursor;
 import javafx.scene.Scene;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
@@ -134,16 +136,21 @@ final class FxScreen {
      */
     private void present() {
         try {
+            VirtualCursor.Image renderedCursor = null;
             while (!stopping) {
                 Thread.sleep(16);
                 desktop.resizeScreen(width, height);
                 VirtualDesktop.Frame frame = desktop.snapshot();
-                if (frame == null) continue;
+                VirtualCursor.Image cursor = desktop.cursorImage();
+                boolean cursorChanged = cursor != renderedCursor;
+                if (frame == null && !cursorChanged) continue;
+                renderedCursor = cursor;
                 var displayed = new CountDownLatch(1);
                 Platform.runLater(
                         () -> {
                             try {
-                                upload(frame);
+                                if (cursorChanged) stage.getScene().setCursor(fxCursor(cursor));
+                                if (frame != null) upload(frame);
                             } finally {
                                 displayed.countDown();
                             }
@@ -153,6 +160,25 @@ final class FxScreen {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** Presents a virtual bitmap cursor only inside this JavaFX scene. */
+    private static Cursor fxCursor(VirtualCursor.Image cursor) {
+        if (cursor == null) return Cursor.DEFAULT;
+        if (java.util.Arrays.stream(cursor.pixels()).allMatch(pixel -> pixel == 0))
+            return Cursor.NONE;
+        var image = new WritableImage(cursor.width(), cursor.height());
+        image.getPixelWriter()
+                .setPixels(
+                        0,
+                        0,
+                        cursor.width(),
+                        cursor.height(),
+                        PixelFormat.getIntArgbInstance(),
+                        cursor.pixels(),
+                        0,
+                        cursor.width());
+        return new ImageCursor(image, cursor.hotX(), cursor.hotY());
     }
 
     /** Copies only the dirty rectangle into the current JavaFX image. */

@@ -27,6 +27,9 @@ final class DisplayState {
     /** Owns the shared window tree, renderer and event queues. */
     final VirtualDesktop desktop;
 
+    /** Authorization database and trust for connections on this display. */
+    final XSecurity security = new XSecurity(this);
+
     /** Constructs a display without native presentation for wire tests. */
     DisplayState() {
         this(false);
@@ -69,6 +72,12 @@ final class DisplayState {
 
     /** Drops resources and selections of a closed client, preserving root properties. */
     void release(int slot) {
+        retireResources(slot);
+        security.disconnected(slot);
+    }
+
+    /** Retires resources at revoke time, retaining the revoked identity until the pipe closes. */
+    void retireResources(int slot) {
         resources
                 .entrySet()
                 .removeIf(
@@ -94,6 +103,12 @@ final class DisplayState {
         var b = ByteBuffer.allocate(32).order(q.order());
         b.put(0, (byte) 1).putShort(2, (short) sequence);
         try {
+            if (opcode == XSecurity.OPCODE) return security.request(slot, q, b);
+            if (security.restricted(slot)) {
+                if (opcode >= 128) throw new ProtocolError(1, 0);
+                RestrictedRequests.validate(this, opcode, q);
+                if (opcode == 44) return VirtualDesktop.extend(b, 40).array();
+            }
             switch (opcode) {
                 case 14 -> {
                     return desktop.geometry(q, b);
@@ -107,9 +122,13 @@ final class DisplayState {
                     return VirtualDesktop.EMPTY;
                 }
                 case 20 -> {
-                    return getProperty(q, b);
+                    return getProperty(slot, q, b);
                 }
                 case 21 -> {
+                    if (security.restricted(slot) && q.getInt(4) == ROOT) {
+                        size(q, 8);
+                        return b.array();
+                    }
                     return listProperties(q, b);
                 }
                 case 114 -> {
@@ -144,7 +163,27 @@ final class DisplayState {
                 }
                 case 98 -> {
                     check(q.capacity() >= 8, 16, 0);
-                    size(q, 8 + ((Short.toUnsignedInt(q.getShort(4)) + 3) & ~3));
+                    int count = Short.toUnsignedInt(q.getShort(4));
+                    size(q, 8 + ((count + 3) & ~3));
+                    if (!security.restricted(slot)
+                            && XSecurity.NAME.equals(VirtualDesktop.string(q, 8, count))) {
+                        b.put(8, (byte) 1)
+                                .put(9, (byte) XSecurity.OPCODE)
+                                .put(10, (byte) XSecurity.EVENT)
+                                .put(11, (byte) XSecurity.ERROR);
+                    }
+                }
+                case 99 -> {
+                    size(q, 4);
+                    if (!security.restricted(slot)) {
+                        byte[] name =
+                                XSecurity.NAME.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                        var list = VirtualDesktop.extend(b, 33 + name.length);
+                        return list.put(1, (byte) 1)
+                                .put(32, (byte) name.length)
+                                .put(33, name)
+                                .array();
+                    }
                 }
                 case 127 -> {
                     return new byte[0];
@@ -164,6 +203,7 @@ final class DisplayState {
                     .putInt(4, e.value)
                     .put(10, (byte) opcode);
         }
+        if (opcode == XSecurity.OPCODE) b.putShort(8, (short) Byte.toUnsignedInt(q.get(1)));
         return b.array();
     }
 
@@ -203,12 +243,13 @@ final class DisplayState {
     }
 
     /** Returns a length-limited slice of a window property. */
-    private byte[] getProperty(ByteBuffer q, ByteBuffer b) throws ProtocolError {
+    private byte[] getProperty(int slot, ByteBuffer q, ByteBuffer b) throws ProtocolError {
         size(q, 24);
         var window = desktop.window(q.getInt(4));
         int atom = desktop.atom(q, 8);
         long key = propertyKey(window.id, atom);
-        var property = properties.get(key);
+        var property =
+                security.restricted(slot) && window == desktop.root ? null : properties.get(key);
         check(q.get(1) == 0 || q.get(1) == 1, 2, q.get(1));
         if (q.getInt(12) != 0) desktop.atom(q, 12);
         if (property == null) return b.array();
@@ -302,6 +343,11 @@ final class DisplayState {
         return false;
     }
 
+    /** Reports whether an ICCCM property is present on a particular window. */
+    boolean hasProperty(int window, int propertyAtom) {
+        return propertyAtom > 0 && properties.containsKey(propertyKey(window, propertyAtom));
+    }
+
     /** Drops the property storage of a destroyed window. */
     void dropProperties(int window) {
         properties.keySet().removeIf(k -> (int) (k >>> 32) == window);
@@ -329,6 +375,8 @@ final class DisplayState {
         int now = desktop.time();
         int time = q.getInt(12) == 0 ? now : q.getInt(12);
         var previous = selections.get(atom);
+        if (security.restricted(slot) && previous != null && previous.slot != 0)
+            check(security.restricted(previous.slot), 10, 0);
         if (time - now > 0 || (previous != null && time - previous.time < 0))
             return VirtualDesktop.EMPTY;
         int nextSlot = owner == 0 ? 0 : slot;
@@ -349,7 +397,11 @@ final class DisplayState {
         int target = desktop.atom(q, 12), property = q.getInt(16) == 0 ? 0 : desktop.atom(q, 16);
         int time = q.getInt(20);
         var owner = selections.get(atom);
-        if (owner == null || owner.slot == 0) {
+        if (owner == null
+                || owner.slot == 0
+                || (security.restricted(slot)
+                        && (!security.restricted(owner.slot)
+                                || !security.restricted(owner.window >>> 21)))) {
             desktop.send(
                     slot,
                     31,
@@ -394,6 +446,13 @@ final class DisplayState {
         revert = (byte) policy;
         changeFocus(target);
         return VirtualDesktop.EMPTY;
+    }
+
+    /** Gives the clicked client focus when the native stage supplies window management. */
+    void focusFromNativeClick(int target) {
+        focusTime = desktop.time();
+        revert = 2;
+        changeFocus(target);
     }
 
     /** Applies the reversion policy when the current focus window stops being viewable. */

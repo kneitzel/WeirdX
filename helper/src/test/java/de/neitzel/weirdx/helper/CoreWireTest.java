@@ -757,6 +757,143 @@ class CoreWireTest {
         }
     }
 
+    /** A generated authorization sets trust at setup, hides protected data, and can be revoked. */
+    @org.junit.jupiter.api.Test
+    void generatedAuthorizationsRestrictAndRevokeClients() throws Exception {
+        try (var display = new Display(new Target(ByteOrder.LITTLE_ENDIAN, null));
+                var trusted = display.connect(1)) {
+            byte[] extension = "SECURITY".getBytes(StandardCharsets.US_ASCII);
+            var discovery =
+                    trusted.roundTrip(
+                            trusted.request(98, 16).putShort(4, (short) 8).put(8, extension));
+            assertEquals(1, discovery.get(8));
+            int opcode = Byte.toUnsignedInt(discovery.get(9));
+            int event = Byte.toUnsignedInt(discovery.get(10));
+            var version = trusted.roundTrip(trusted.request(opcode, 8).putShort(4, (short) 1));
+            assertEquals(1, u16(version, 8));
+            assertEquals(0, u16(version, 10));
+            var authorization = generate(trusted, opcode, 60);
+            byte[] cookie = new byte[16];
+            authorization.get(32, cookie);
+            int window = trusted.resourceBase | 1;
+            trusted.send(trusted.createWindow(window, trusted.root, 0));
+            trusted.send(trusted.request(8, 8).putInt(4, window));
+            trusted.send(trusted.property(window, 39, 0, 0x1234));
+            trusted.send(trusted.property(trusted.root, 39, 0, 0x5678));
+            trusted.send(trusted.request(22, 16).putInt(4, window).putInt(8, 1));
+            trusted.roundTrip(trusted.request(43, 4));
+            try (var guest = new Client(display, 2, ByteOrder.BIG_ENDIAN, cookie)) {
+                assertEquals(0, guest.roundTrip(guest.request(99, 4)).get(1));
+                assertEquals(
+                        0,
+                        guest.roundTrip(
+                                        guest.request(98, 16)
+                                                .putShort(4, (short) 8)
+                                                .put(8, extension))
+                                .get(8));
+                int firstError = guest.messages.size();
+                guest.send(guest.getProperty(window, 39));
+                guest.send(guest.getImage(window, 2, -1));
+                guest.send(guest.request(42, 12).putInt(4, window));
+                guest.send(guest.request(opcode, 8).putShort(4, (short) 1));
+                guest.roundTrip(guest.request(43, 4));
+                guest.error(firstError, 3, 3, 20);
+                guest.error(firstError + 1, 9, 4, 73);
+                guest.error(firstError + 2, 3, 5, 42);
+                guest.error(firstError + 3, 1, 6, opcode);
+                int own = guest.resourceBase | 1;
+                guest.send(guest.createWindow(own, guest.root, 0));
+                guest.send(guest.property(own, 39, 0, 42));
+                assertEquals(42, guest.roundTrip(guest.getProperty(own, 39)).getInt(32));
+                assertEquals(0, guest.roundTrip(guest.getProperty(guest.root, 39)).getInt(8));
+                assertEquals(
+                        0, u16(guest.roundTrip(guest.request(21, 8).putInt(4, guest.root)), 8));
+                guest.send(
+                        guest.request(24, 24)
+                                .putInt(4, own)
+                                .putInt(8, 1)
+                                .putInt(12, 31)
+                                .putInt(16, 39));
+                assertEquals(0, guest.nextEvent(31).getInt(20));
+                var keyboard = guest.roundTrip(guest.request(44, 4));
+                for (int i = 8; i < keyboard.capacity(); i++) assertEquals(0, keyboard.get(i));
+                guest.send(guest.request(110, 4));
+                guest.roundTrip(guest.request(43, 4));
+                guest.error(guest.messages.size() - 2, 10, guest.sequence - 1, 110);
+                trusted.send(
+                        trusted.request(opcode, 8)
+                                .put(1, (byte) 2)
+                                .putInt(4, authorization.getInt(8)));
+                assertEquals(authorization.getInt(8), trusted.nextEvent(event).getInt(4));
+                assertThrows(IOException.class, () -> guest.roundTrip(guest.request(43, 4)));
+                assertThrows(
+                        IOException.class,
+                        () -> new Client(display, 2, ByteOrder.BIG_ENDIAN, cookie));
+            }
+            var expiring = generate(trusted, opcode, 1);
+            expiring.get(32, cookie);
+            Thread.sleep(1100);
+            assertEquals(expiring.getInt(8), trusted.nextEvent(event).getInt(4));
+            assertThrows(
+                    IOException.class, () -> new Client(display, 2, ByteOrder.BIG_ENDIAN, cookie));
+        }
+    }
+
+    /** Generates an untrusted MIT cookie with a lifetime and a revocation subscription. */
+    private static ByteBuffer generate(Client trusted, int opcode, int timeout) throws IOException {
+        return trusted.roundTrip(
+                trusted.request(opcode, 40)
+                        .put(1, (byte) 1)
+                        .putShort(4, (short) 18)
+                        .putInt(8, 9)
+                        .put(12, "MIT-MAGIC-COOKIE-1".getBytes(StandardCharsets.US_ASCII))
+                        .putInt(32, timeout)
+                        .putInt(36, 1));
+    }
+
+    /** A bitmap cursor validates depth and hotspot, and can outlive its pixmap and cursor IDs. */
+    @ParameterizedTest
+    @MethodSource("targets")
+    void bitmapCursorLifecycle(Target target) throws Exception {
+        try (var display = new Display(target);
+                var a = display.connect(1)) {
+            int pixmap = a.resourceBase | 1,
+                    cursor = a.resourceBase | 2,
+                    window = a.resourceBase | 3;
+            a.send(a.createWindow(window, a.root, 0));
+            a.send(
+                    a.request(53, 16)
+                            .put(1, (byte) 1)
+                            .putInt(4, pixmap)
+                            .putInt(8, a.root)
+                            .putShort(12, (short) 16)
+                            .putShort(14, (short) 16));
+            var best =
+                    a.roundTrip(
+                            a.request(97, 12)
+                                    .putInt(4, a.root)
+                                    .putShort(8, (short) 16)
+                                    .putShort(10, (short) 16));
+            assertEquals(16, u16(best, 8));
+            assertEquals(16, u16(best, 10));
+            var create = a.request(93, 32).putInt(4, cursor).putInt(8, pixmap);
+            a.send(create.putShort(28, (short) 17));
+            a.roundTrip(a.request(43, 4));
+            a.error(a.messages.size() - 2, 8, a.sequence - 1, 93);
+            int start = a.messages.size();
+            a.send(create.putShort(28, (short) 2));
+            a.send(a.request(54, 8).putInt(4, pixmap));
+            a.send(a.request(2, 16).putInt(4, window).putInt(8, 1 << 14).putInt(12, cursor));
+            a.send(a.request(96, 20).putInt(4, cursor).putShort(8, (short) 0xffff));
+            a.send(a.request(95, 8).putInt(4, cursor));
+            a.roundTrip(a.request(43, 4));
+            assertEquals(start + 1, a.messages.size());
+            a.send(a.request(96, 20).putInt(4, cursor));
+            a.roundTrip(a.request(43, 4));
+            a.error(a.messages.size() - 2, 6, a.sequence - 1, 96);
+        }
+    }
+
     /** Checks typed protocol errors, including the offending ID where the protocol specifies it. */
     @ParameterizedTest
     @MethodSource("targets")
@@ -846,7 +983,7 @@ class CoreWireTest {
 
         /** Opens a client in the requested byte order on the same display. */
         Client connect(int slot, ByteOrder order) throws IOException {
-            return new Client(this, slot, order);
+            return new Client(this, slot, order, new byte[16]);
         }
 
         /** Executes one bounded IPC transaction. */
@@ -902,7 +1039,7 @@ class CoreWireTest {
         int eventCursor;
 
         /** Negotiates real X setup and reads the shared geometry and resource identity. */
-        Client(Display display, int slot, ByteOrder order) throws IOException {
+        Client(Display display, int slot, ByteOrder order, byte[] cookie) throws IOException {
             this.display = display;
             this.slot = slot;
             this.order = order;
@@ -912,7 +1049,7 @@ class CoreWireTest {
                 socket.connect(UnixDomainSocketAddress.of(display.target.referenceSocket()));
                 input = new BufferedInputStream(Channels.newInputStream(socket));
                 output = Channels.newOutputStream(socket);
-                output.write(setup(false));
+                output.write(setup(null));
                 byte[] header = read(input, 8);
                 var setup = new ByteArrayOutputStream();
                 setup.write(header);
@@ -922,7 +1059,7 @@ class CoreWireTest {
                 socket = null;
                 input = null;
                 output = null;
-                data = display.exchange(OPEN, slot, setup(true));
+                data = display.exchange(OPEN, slot, setup(cookie));
             }
             var info = buffer(data);
             assertEquals(1, info.get(0));
@@ -936,12 +1073,13 @@ class CoreWireTest {
         }
 
         /** Builds the setup for the private cookie or the no-auth Unix fixture. */
-        private byte[] setup(boolean cookie) {
-            var b = ByteBuffer.allocate(cookie ? 48 : 12).order(order);
+        private byte[] setup(byte[] cookie) {
+            var b = ByteBuffer.allocate(cookie != null ? 48 : 12).order(order);
             b.put(0, (byte) (order == ByteOrder.LITTLE_ENDIAN ? 'l' : 'B')).putShort(2, (short) 11);
-            if (cookie) {
+            if (cookie != null) {
                 b.putShort(6, (short) 18).putShort(8, (short) 16).position(12);
                 b.put("MIT-MAGIC-COOKIE-1".getBytes(StandardCharsets.US_ASCII));
+                b.position(32).put(cookie);
             }
             return b.array();
         }

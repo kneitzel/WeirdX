@@ -39,8 +39,11 @@ final class VirtualDesktop {
     /** Drawing attributes indexed by GC ID. */
     final Map<Integer, Raster.GC> gcs = new HashMap<>();
 
-    /** Allocated font and cursor IDs, sharing the client resource namespace. */
-    final Set<Integer> fonts = new HashSet<>(), cursors = new HashSet<>();
+    /** Allocated font IDs, sharing the client resource namespace. */
+    final Set<Integer> fonts = new HashSet<>();
+
+    /** Addressable cursors. Windows can retain cursors after the resource ID is closed. */
+    private final Map<Integer, VirtualCursor> cursors = new HashMap<>();
 
     /** Atom names indexed by their display-local wire IDs. */
     final ArrayList<String> atoms = new ArrayList<>(Arrays.asList(CoreTables.ATOMS));
@@ -120,6 +123,9 @@ final class VirtualDesktop {
 
         /** Installed or selectable colormap associated with this window. */
         int colormap = TrueColor.DEFAULT_MAP;
+
+        /** Window cursor, with null meaning inheritance from the parent. */
+        VirtualCursor cursor;
 
         /** Private drawable contents inside the border. */
         BufferedImage pixels;
@@ -239,13 +245,25 @@ final class VirtualDesktop {
     void release(int slot) {
         streams.remove(slot);
         for (Window w : windows.values()) w.masks[slot] = 0;
+        if (state.security.restricted(slot)) protectTrustedDescendants(slot);
         restoreSaveSet(slot);
         for (Window w : new ArrayList<>(windows.values()))
             if (w.owner == slot && windows.containsKey(w.id)) destroy(w);
         gcs.keySet().removeIf(id -> id >>> 21 == slot);
         fonts.removeIf(id -> id >>> 21 == slot);
-        cursors.removeIf(id -> id >>> 21 == slot);
+        cursors.keySet().removeIf(id -> id >>> 21 == slot);
         colors.release(slot, this);
+    }
+
+    /** Keeps deliberately reparented trusted windows alive when an untrusted ancestor retires. */
+    private void protectTrustedDescendants(int slot) {
+        for (Window w : new ArrayList<>(windows.values())) {
+            if (w == root || state.security.restricted(w.owner)) continue;
+            Window ancestor = w.parent;
+            while (ancestor != null && ancestor.owner != slot) ancestor = ancestor.parent;
+            if (ancestor != null)
+                moveToParent(w, root, w.ax() - w.border, w.ay() - w.border, w.owner);
+        }
     }
 
     /** Restores saved windows whose ancestors are being retired and maps them if necessary. */
@@ -285,7 +303,7 @@ final class VirtualDesktop {
                 && !windows.containsKey(id)
                 && !state.resources.containsKey(id)
                 && !fonts.contains(id)
-                && !cursors.contains(id)
+                && !cursors.containsKey(id)
                 && !colors.contains(id);
     }
 
@@ -507,6 +525,7 @@ final class VirtualDesktop {
             offset += 4;
             if (bit == 4) check(value >= 0 && value <= 10, 2, value);
             if (bit == 9) check(value == 0 || value == 1, 2, value);
+            if (bit == 14 && value != 0) check(cursors.containsKey(value), 6, value);
             if (bit == 13) {
                 if (value != 0) colors.validate(value);
                 else check(w.parent != null && w.parent.colormap != 0, 8, 0);
@@ -536,6 +555,7 @@ final class VirtualDesktop {
                             colors.notify(w, true, this);
                         }
                     }
+                    case 14 -> w.cursor = cursors.get(v);
                     default -> {}
                 }
             }
@@ -938,27 +958,54 @@ final class VirtualDesktop {
                         6,
                         0);
             }
-            case 45, 94 -> {
+            case 45 -> {
                 check(available(slot, id), 14, id);
                 check(fonts.size() + cursors.size() < 128, 11, 0);
-                if (op == 45) {
-                    int length = u16(q, 8);
-                    size(q, 12 + ((length + 3) & ~3));
-                    String name = string(q, 12, length).toLowerCase(Locale.ROOT);
-                    check(FONT_NAMES.stream().anyMatch(font -> fontMatches(name, font)), 15, 0);
-                    fonts.add(id);
+                int length = u16(q, 8);
+                size(q, 12 + ((length + 3) & ~3));
+                String name = string(q, 12, length).toLowerCase(Locale.ROOT);
+                check(FONT_NAMES.stream().anyMatch(font -> fontMatches(name, font)), 15, 0);
+                fonts.add(id);
+            }
+            case 46 -> {
+                size(q, 8);
+                check(fonts.remove(id), 7, id);
+            }
+            case 93, 94 -> {
+                size(q, 32);
+                check(available(slot, id), 14, id);
+                check(fonts.size() + cursors.size() < 128, 11, 0);
+                if (op == 93) {
+                    var source = cursorPixmap(q.getInt(8));
+                    var mask = q.getInt(12) == 0 ? null : cursorPixmap(q.getInt(12));
+                    cursors.put(id, VirtualCursor.bitmap(source, mask, q));
                 } else {
-                    size(q, 32);
-                    cursors.add(id);
+                    cursors.put(id, VirtualCursor.GLYPH_FALLBACK);
                 }
             }
-            case 46, 95 -> {
+            case 95 -> {
                 size(q, 8);
-                check((op == 46 ? fonts : cursors).remove(id), op == 46 ? 7 : 6, id);
+                check(cursors.remove(id) != null, 6, id);
             }
             case 96 -> {
                 size(q, 20);
-                check(cursors.contains(id), 6, id);
+                var cursor = cursors.get(id);
+                check(cursor != null, 6, id);
+                cursor.recolor(q, 8);
+            }
+            case 97 -> {
+                size(q, 12);
+                int kind = Byte.toUnsignedInt(q.get(1));
+                check(kind <= 2, 2, kind);
+                var target = windows.get(id);
+                if (target == null) surface(id);
+                else check(kind == 0 || !target.inputOnly, 8, 0);
+                int width = u16(q, 8), height = u16(q, 10);
+                if (kind == 0) {
+                    width = Math.min(width, VirtualCursor.MAX_SIZE);
+                    height = Math.min(height, VirtualCursor.MAX_SIZE);
+                }
+                return b.putShort(8, (short) width).putShort(10, (short) height).array();
             }
             case 47 -> {
                 size(q, 8);
@@ -1070,10 +1117,6 @@ final class VirtualDesktop {
             }
             case 44 -> {
                 return devices.queryKeymap(q, b, pressed.keySet());
-            }
-            case 99 -> {
-                size(q, 4);
-                return b.array();
             }
             case 100 -> devices.changeKeyboard(q, this);
             case 101 -> {
@@ -1383,13 +1426,31 @@ final class VirtualDesktop {
         return current;
     }
 
+    /** Looks up a cursor bitmap pixmap and distinguishes resource and depth errors. */
+    private BufferedImage cursorPixmap(int id) throws ProtocolError {
+        var bitmap = state.resources.get(id);
+        check(bitmap != null && bitmap.image() != null, 4, id);
+        check(bitmap.depth() == 1, 8, 0);
+        return bitmap.image();
+    }
+
+    /** Resolves the virtual pointer's cursor without reading or moving the host pointer. */
+    synchronized VirtualCursor.Image cursorImage() {
+        for (Window w = underPointer(); w != null; w = w.parent) {
+            if (w.cursor != null) return w.cursor.image();
+        }
+        return null;
+    }
+
     /** Delivers a core input event with coordinates relative to the selecting window. */
     private void input(Window target, int mask, int type, int detail, boolean propagate) {
+        boolean protectedInput = target != null && !state.security.restricted(target.owner);
         Window child = null;
         for (Window w = target; w != null; child = w, w = w.parent) {
             boolean sent = false;
             for (int slot = 1; slot < w.masks.length; slot++) {
                 if ((w.masks[slot] & mask) == 0) continue;
+                if (protectedInput && state.security.restricted(slot)) continue;
                 int id = w.id, sub = child == null ? 0 : child.id;
                 int x = pointerX - w.ax(), y = pointerY - w.ay();
                 send(
@@ -1420,7 +1481,16 @@ final class VirtualDesktop {
     /** Applies the virtual button map to input from the local FX scene. */
     synchronized void nativePointer(int x, int y, int type, int physicalButton) {
         int button = devices.button(physicalButton);
+        if (type == 4 && physicalButton == 1) focusClickedWindow(x, y);
         if (button != 0 || type == 6) pointer(x, y, type, button);
+    }
+
+    /** Gives ordinary top levels focus on a physical click when no X window manager owns it. */
+    private void focusClickedWindow(int x, int y) {
+        for (int mask : root.masks) if ((mask & REDIRECT) != 0) return;
+        Window top = childAt(root, x, y);
+        if (top != null && !top.overrideRedirect && !top.inputOnly)
+            state.focusFromNativeClick(top.id);
     }
 
     /** Converts a scroll gesture to a virtual button click. */
@@ -1487,7 +1557,10 @@ final class VirtualDesktop {
     synchronized void closeScreen() {
         releaseInput();
         int protocols = atoms.indexOf("WM_PROTOCOLS"), delete = atoms.indexOf("WM_DELETE_WINDOW");
-        for (Window w : root.children)
+        int wmState = atoms.indexOf("WM_STATE");
+        var managed = new ArrayList<Window>();
+        for (Window w : root.children) collectManaged(w, wmState, managed);
+        for (Window w : managed.isEmpty() ? root.children : managed)
             if (w.mapped) {
                 if (delete > 0 && state.hasAtom(w.id, protocols, delete)) {
                     send(
@@ -1501,6 +1574,13 @@ final class VirtualDesktop {
                                             .putInt(16, time()));
                 } else if (streams.containsKey(w.owner)) streams.get(w.owner).overflow = true;
             }
+    }
+
+    /** Finds the ICCCM client windows inside external window-manager decorations. */
+    private void collectManaged(Window window, int wmState, java.util.List<Window> result) {
+        if (!window.viewable()) return;
+        if (state.hasProperty(window.id, wmState)) result.add(window);
+        else for (Window child : window.children) collectManaged(child, wmState, result);
     }
 
     /**
