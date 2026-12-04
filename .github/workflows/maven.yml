@@ -29,6 +29,7 @@ jobs:
           java-version: '25'
           java-package: jdk+jmods
           overwrite-settings: false
+          cache: maven
 
       - name: Check whether this run can publish
         id: publication
