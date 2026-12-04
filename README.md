@@ -1,22 +1,124 @@
 # WeirdX for SSHAutoConnect
 
-This fork preserves JCraft WeirdX 1.0.32. Its first build provides a headless,
-pipe-only X11 connection setup and roundtrip prototype. Build from the repository
+This fork preserves JCraft WeirdX 1.0.32 as its upstream baseline. Development
+continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and configuration
+may change incompatibly with 1.x. The helper serves authenticated X11 clients over private pipes and
+presents a virtual screen or separate native JavaFX windows. Build from the repository
 root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
 
-The root Maven reactor only compiles `core/src` and `helper/src`. Core validates
-and translates X11 setup. The helper owns one display identity per JVM and
-handles a single Xlib client at a time. Its executable class is
-`de.neitzel.weirdx.helper.DisplayHelper`. It reads its 16-byte local cookie from
-inherited stdin, then a sequence of big-endian length-prefixed X11 messages.
-A zero length ends one client. Each other message gets one framed response,
-possibly empty. EOF shuts down the helper. The SSHAutoConnect test harness
-owns the SSH transport, enforces admission and controls these pipes.
+## Private display process
 
-Both modules currently use java.base alone. The parent pins JavaFX graphics
-27.0.1.1 for the planned renderer. The reference AWT backend, old launcher
-and historical JAR are outside the reactor. Desktop rendering and general
-X11 server support are subsequent milestones. See [coverage](docs/core.md).
+The core module validates X11 setup. The helper packages a fixed native
+launcher with its own Java runtime under `helper/target/app/`. The parent
+starts one image per SSH transport with a local desktop environment allowlist
+and a 64 MiB Java heap cap. X clients reach the helper through inherited
+pipes. Each helper owns its window tree, pixels, focus, properties and input queues. Each authenticated client has its own byte order, request sequence
+and XID base. Disconnect releases the client's pixmaps, GCs and selection
+ownership. Root properties survive client disconnect.
+
+**Private wire format.** All IPC integers are big-endian. The parent writes
+the four-byte protocol identifier (0x57580002 for a virtual screen, or
+0x57580003 for rootless) and a fresh 16-byte local cookie. The helper echoes
+the selected identifier when ready. Each frame has a one-byte
+operation (open, request, close or poll events), one-byte slot, signed four-byte length
+and exactly that many payload bytes. Open carries a translated X setup.
+Request carries one complete X request in the client's wire order. Close and poll have no payload. The reply is a signed four-byte length and its bytes. Zero means
+no X response, minus one rejects the operation. Parent EOF ends the helper.
+A poll returns complete 32-byte X events for one slot. The adapter serializes
+requests and polls within each channel to preserve sequence order. A request
+can also return queued events ahead of its X reply or error. Event sequences
+are set when the destination's event is queued.
+
+| Pilot budget per display | Value |
+|---|---|
+| Active channel slots including candidates | 8 |
+| Simultaneous unverified setups | 2 |
+| Request / reply frame | 64 KiB, advertised as 16,384 X11 request units |
+| Work per scheduler turn | One frame per client, FIFO lock at the adapter. One in-flight request and bounded reply per client. SSH reads and writes happen outside that lock. |
+| Pixmaps and GCs combined | 128 |
+| Pixmap storage | 4 MiB total, checked using 64-bit multiplication before allocation |
+| Window properties | 68 entries on a virtual screen or 192 in rootless mode, 4 KiB per entry. Formats 8/16/32 and replace, prepend and append modes. |
+| Windows | 128 including root, 3 Mi pixels combined. Initial screen 640 × 480 logical pixels, resize range 32 × 32 to 1920 × 1080 subject to the pixel budget. |
+| Atoms, fonts, cursors and colormaps | Up to 512 atom table entries, 128 combined font and cursor IDs, and 32 colormaps including the default map. |
+| Input queues | Up to 256 events per client. Overflow closes that channel. |
+| Trusted server grab | Up to 250 ms and 16 deferred requests per display. Up to 128 KiB of deferred replies per client. |
+| Startup, partial setup/request, stalled write or helper exchange | 5 seconds each. Waiting for the first byte of the next request can remain idle. |
+| Ordinary shutdown | Wait 2 seconds after closing the input pipe, then terminate and wait up to 3 seconds. |
+
+Quotas are enforced in the adapter and the helper at their respective trust
+boundaries. The SSH receive window follows consumption. A client waiting on
+SSH input or output occupies one slot. Failure of the helper revokes that
+display's channels. Each SSH session owns its helper and scheduler.
+The OS account of the helper still governs its file and process privileges.
+
+## Display and input
+
+One logical JavaFX unit corresponds to one X pixel. The helper advertises a
+24-bit TrueColor visual (0xRRGGBB), depth-24 ZPixmap with 32-bit little-endian
+pixels, and depth-1 bitmaps with 32-bit row padding. Java2D rasterizes into
+window and pixmap buffers. A compositor clips children to their parents and
+merges damaged bounds once per frame. The FX Application Thread receives at
+most one pending pixel update and copies it into a WritableImage.
+
+The first mapped window opens the stage. Resizing the stage resizes the
+virtual root and, when there is a single mapped top-level window, adjusts
+that window by the same delta. A stage close delivers WM_DELETE_WINDOW to
+clients supporting it or revokes the owning channel. Keyboard and mouse
+events originate in the stage. Focus loss releases held input. XWarpPointer
+updates virtual coordinates. The helper starts with a virtual US keymap and
+fixed-width font aliases. The core wire suite runs in both byte orders and
+can compare the helper with X.Org Xvfb. See [core coverage and test commands](docs/core.md).
+
+In rootless mode each mapped, managed InputOutput child of the virtual root
+gets a JavaFX stage. Its children are painted inside that stage. The helper
+uses the ICCCM `WM_TRANSIENT_FOR` hint for native ownership between windows
+of the same trust class. A same-client transient marked
+`_NET_WM_STATE_MODAL` is modal to its owner. Stage titles use a UTF-8
+`_NET_WM_NAME` or the ICCCM `WM_NAME` STRING.
+
+Native focus and pointer hit testing stay within the stage that receives
+the input. The stage resize changes only its own X window in logical pixels,
+while local Stage placement stays local. Closing a stage sends
+`WM_DELETE_WINDOW` to that X window. If the client omits the protocol, the
+helper destroys the selected X window. Unmapping or destroying a window hides
+its native stage. The local presentation owns root window management.
+
+Root-level override-redirect windows belonging to a managed window appear as
+undecorated native JavaFX popups positioned relative to its drawable. They
+follow the owner when it moves locally and close when the X client unmaps or
+destroys them. Trusted clients can use asynchronous pointer and keyboard
+grabs for menus. Input remains scoped to the client's own active stage and
+its popups. Untrusted forwarding retains its existing input policy.
+Synchronous grabs, pointer confinement, standalone popups without a
+managed owner, a separate X window manager, and complete EWMH support
+remain open.
+
+The core uses java.base. The helper adds java.desktop for offscreen drawing
+and the packaged JavaFX graphics modules for presentation. The native SSH/UI
+qualification runs in the sibling SSHAutoConnect checkout with
+`prototypes/private-x11/verify-ui.sh --rootless`. The real GTK 3 and Qt 5
+clients exercise menu activation, Escape, clicking outside the menu, and
+tooltip hover and dismissal at 1× and 2×.
+
+## X11 SECURITY
+
+Trusted clients can discover SECURITY 1.0, generate MIT-MAGIC-COOKIE-1
+authorizations, subscribe to expiry and revocation, and revoke an authorization.
+The helper binds trust at setup. Idle expiry starts at generation and restarts
+when the last connection using the authorization closes. A revocation retires
+resources immediately and rejects further requests and setup with that cookie.
+An SSH client uses the parent adapter to translate its proxy cookie to the
+display's configured authorization.
+
+The untrusted policy checks supported requests before dispatch. It hides
+SECURITY management, blocks changes to global input and server controls, and
+protects trusted resources. The root property list is empty for untrusted
+clients, and they cannot read its image. Clients authorized as untrusted can
+share selections and resources with one another. Window-tree and geometry
+metadata are available for interoperability. The policy currently uses a
+zeroed key vector, allows only direct SendEvent to untrusted windows and
+rejects device grabs. Application groups and XC-QUERY-SECURITY-1 are open.
+[SECURITY specification](https://xorg.freedesktop.org/archive/X11R7.7/doc/xextproto/security.html)
 
 ## Upstream and maintenance
 
@@ -38,8 +140,8 @@ See [file-level attribution](docs/debian-copyright), [NOTICE](NOTICE) and
 [COPYING](COPYING). Keymaps, DDX, JRexec, XJS and optional socket utilities
 are retained with upstream notices. No font files are shipped. Historic
 Font/charset classes select JVM host fonts. The Maven wrapper is Apache
-build tooling. JUnit is a test dependency. The helper needs only the matching
-core JAR. For binary delivery include COPYING, NOTICE and the full source plus
+build tooling. JUnit is a test dependency. The helper image includes the matching core JAR, JavaFX base and graphics
+modules, and a Java runtime. For binary delivery include COPYING, NOTICE and the full source plus
 build scripts from the exact commit (`git archive <commit>`), and review any
 additional packaged runtime, fonts and application dependencies.
 

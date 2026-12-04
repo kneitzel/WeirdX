@@ -1,106 +1,195 @@
 package de.neitzel.weirdx.helper;
 
+import static de.neitzel.weirdx.core.DisplayProtocol.*;
+
 import de.neitzel.weirdx.core.Setup;
+
 import java.io.*;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
 
-/** Pipe-only, headless Xlib roundtrip fixture. One process owns one display identity. */
+/**
+ * Private pipe dispatcher and JavaFX presentation entry point. Each process owns a single display.
+ */
 public final class DisplayHelper {
     /** Runs only as a child process. */
     private DisplayHelper() {}
 
-    /** Reads a bootstrap cookie then bounded frames from inherited stdin, replies on stdout.
-     * Zero-length input ends the current X client. EOF terminates the display.
-     * @param args unused
-     * @throws IOException on truncated or invalid private IPC
-     */
+    /** Serves the private process pipes until the parent closes stdin. */
     public static void main(String[] args) throws IOException {
-        var in = new DataInputStream(new BufferedInputStream(System.in));
-        var out = new DataOutputStream(new BufferedOutputStream(System.out));
-        byte[] cookie = in.readNBytes(16);
-        if (cookie.length != 16) return;
-        byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
-        ByteOrder order = null;
-        int sequence = 0;
         try {
-            while (true) {
-                int length;
-                try { length = in.readInt(); } catch (EOFException end) { return; }
-                if (length == 0) {
-                    order = null;
-                    sequence = 0;
-                    continue;
-                }
-                if (length < 4 || length > 65535 * 4 || (order == null && length != Setup.SIZE))
-                    throw new IOException("Invalid IPC frame");
+            serve(
+                    new DataInputStream(new BufferedInputStream(System.in)),
+                    new DataOutputStream(new BufferedOutputStream(System.out)),
+                    true);
+        } finally {
+            FxScreen.shutdown();
+        }
+    }
+
+    /** Dispatches authenticated clients one complete, bounded frame at a time. */
+    static void serve(DataInputStream in, DataOutputStream out) throws IOException {
+        serve(in, out, false);
+    }
+
+    /** Serializes bounded requests and native input with the shared display model. */
+    private static void serve(DataInputStream in, DataOutputStream out, boolean visible)
+            throws IOException {
+        int version = in.readInt();
+        if (version != VERSION && version != ROOTLESS_VERSION)
+            throw new IOException("Unsupported private display protocol");
+        byte[] cookie = new byte[16];
+        var display = new DisplayState(visible, version == ROOTLESS_VERSION);
+        try {
+            in.readFully(cookie);
+            var clients = new Client[CLIENTS + 1];
+            var grabs =
+                    new ServerGrab(
+                            (slot, request) -> {
+                                var client = clients[slot];
+                                if (client == null) throw new IOException("Unknown client");
+                                display.security.requireLive(slot);
+                                display.desktop.beginRequest(slot, ++client.sequence);
+                                byte[] reply =
+                                        display.reply(
+                                                slot,
+                                                ByteBuffer.wrap(request).order(client.order),
+                                                client.sequence);
+                                return display.desktop.eventsAndReply(slot, reply);
+                            },
+                            slot -> !display.security.restricted(slot));
+            byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
+            out.writeInt(version);
+            out.flush();
+            int type;
+            while ((type = in.read()) != -1) {
+                int slot = in.readUnsignedByte();
+                int length = in.readInt();
+                if (slot < 1 || slot > CLIENTS || length < 0 || length > FRAME_BYTES)
+                    throw new IOException("Invalid private display framing");
                 byte[] frame = new byte[length];
                 in.readFully(frame);
-                byte[] result;
-                if (order == null) {
-                    try {
-                        Setup.authorize(new DataInputStream(new ByteArrayInputStream(frame)), cookie, cookie);
-                        order = Setup.order(frame[0]);
-                        result = screen(order, vendor);
-                    } finally {
-                        Arrays.fill(frame, (byte) 0);
+                byte[] response;
+                try {
+                    synchronized (display.desktop) {
+                        display.security.expire();
+                        grabs.advance();
+                        response =
+                                switch (type) {
+                                    case OPEN -> {
+                                        if (length != Setup.SIZE || clients[slot] != null)
+                                            throw new IOException("Invalid client open");
+                                        display.security.admit(slot, frame, cookie);
+                                        var client = new Client(Setup.order(frame[0]));
+                                        clients[slot] = client;
+                                        display.desktop.open(slot, client.order);
+                                        yield screen(
+                                                client.order, vendor, slot, display.desktop.root);
+                                    }
+                                    case REQUEST -> {
+                                        var client = clients[slot];
+                                        if (client == null) throw new IOException("Unknown client");
+                                        display.security.requireLive(slot);
+                                        yield grabs.request(slot, frame);
+                                    }
+                                    case EVENTS -> {
+                                        if (length != 0 || clients[slot] == null)
+                                            throw new IOException("Invalid event poll");
+                                        display.security.requireLive(slot);
+                                        byte[] delayed = grabs.poll(slot);
+                                        yield delayed.length == 0
+                                                ? display.desktop.eventsAndReply(
+                                                        slot, VirtualDesktop.EMPTY)
+                                                : delayed;
+                                    }
+                                    case CLOSE -> {
+                                        if (length != 0) throw new IOException("Invalid close");
+                                        grabs.closed(slot);
+                                        display.release(slot);
+                                        clients[slot] = null;
+                                        yield new byte[0];
+                                    }
+                                    default -> throw new IOException("Unknown frame type");
+                                };
                     }
-                } else {
-                    result = reply(ByteBuffer.wrap(frame).order(order), ++sequence);
+                } catch (IOException rejected) {
+                    if (type != OPEN) {
+                        synchronized (display.desktop) {
+                            grabs.closed(slot);
+                            display.release(slot);
+                            clients[slot] = null;
+                        }
+                    }
+                    response = null;
+                } finally {
+                    if (type == OPEN) Arrays.fill(frame, (byte) 0);
                 }
-                out.writeInt(result.length);
-                out.write(result);
+                out.writeInt(response == null ? REJECTED : response.length);
+                if (response != null) out.write(response);
                 out.flush();
             }
         } finally {
             Arrays.fill(cookie, (byte) 0);
+            display.security.clear();
         }
     }
 
-    /** Encodes the X11 setup success, one TrueColor visual and a 24-bit root.
+    /** Byte order and monotonically advancing X request sequence for one connection. */
+    private static final class Client {
+        final ByteOrder order;
+        int sequence;
+
+        Client(ByteOrder order) {
+            this.order = order;
+        }
+    }
+
+    /**
+     * Encodes the X11 setup success, one TrueColor visual and a 24-bit root.
+     *
      * @param order requested byte order
      * @param vendor anonymous per-process identifier visible through Xlib
      * @return complete padded setup success
      */
-    private static byte[] screen(ByteOrder order, byte[] vendor) {
+    private static byte[] screen(
+            ByteOrder order, byte[] vendor, int slot, VirtualDesktop.Window root) {
         int vendorSize = (vendor.length + 3) & ~3;
-        var b = ByteBuffer.allocate(8 + 32 + vendorSize + 8 + 40 + 8 + 24).order(order);
-        b.put((byte) 1).put((byte) 0).putShort((short) 11).putShort((short) 0)
-                .putShort((short) ((b.capacity()-8)/4));
-        b.putInt(1).putInt(0x200000).putInt(0x1fffff).putInt(0);
-        b.putShort((short) vendor.length).putShort((short) 65535);
-        b.put(new byte[]{1,1,0,0,32,32,8,(byte)255,0,0,0,0});
+        var b = ByteBuffer.allocate(8 + 32 + vendorSize + 16 + 40 + 8 + 24 + 8).order(order);
+        b.put((byte) 1)
+                .put((byte) 0)
+                .putShort((short) 11)
+                .putShort((short) 0)
+                .putShort((short) ((b.capacity() - 8) / 4));
+        b.putInt(1).putInt(slot << 21).putInt(0x1fffff).putInt(0);
+        b.putShort((short) vendor.length).putShort((short) REQUEST_UNITS);
+        b.put(new byte[] {1, 2, 0, 0, 32, 32, 8, (byte) 255, 0, 0, 0, 0});
         b.put(vendor).position(40 + vendorSize);
-        b.put(new byte[]{24,32,32,0,0,0,0,0});
-        b.putInt(1).putInt(2).putInt(0xffffff).putInt(0).putInt(0);
-        b.putShort((short) 640).putShort((short) 480).putShort((short) 170).putShort((short) 127);
-        b.putShort((short) 1).putShort((short) 1).putInt(3).put(new byte[]{0,0,24,1});
+        b.put(new byte[] {1, 1, 32, 0, 0, 0, 0, 0, 24, 32, 32, 0, 0, 0, 0, 0});
+        b.putInt(DisplayState.ROOT)
+                .putInt(TrueColor.DEFAULT_MAP)
+                .putInt(0xffffff)
+                .putInt(0)
+                .putInt(0);
+        b.putShort((short) root.width())
+                .putShort((short) root.height())
+                .putShort((short) (root.width() * 254 / 960))
+                .putShort((short) (root.height() * 254 / 960));
+        b.putShort((short) 1)
+                .putShort((short) 1)
+                .putInt(TrueColor.VISUAL)
+                .put(new byte[] {0, 0, 24, 2});
         b.put((byte) 24).put((byte) 0).putShort((short) 1).putInt(0);
-        b.putInt(3).put((byte) 4).put((byte) 8).putShort((short) 256)
-                .putInt(0xff0000).putInt(0xff00).putInt(0xff).putInt(0);
-        return b.array();
-    }
-
-    /** Responds to Xlib's initial capability queries and GetInputFocus roundtrip.
-     * @param request complete bounded wire request
-     * @param sequence sequence number within this client connection
-     * @return wire response, or an empty array for requests without replies
-     * @throws IOException if the request length disagrees with framing
-     */
-    private static byte[] reply(ByteBuffer request, int sequence) throws IOException {
-        int opcode = Byte.toUnsignedInt(request.get(0));
-        if (Short.toUnsignedInt(request.getShort(2)) * 4 != request.capacity())
-            throw new IOException("Invalid X request frame");
-        var b = ByteBuffer.allocate(32).order(request.order());
-        b.put(0, (byte) 1).putShort(2, (short) sequence);
-        switch (opcode) {
-            case 43 -> b.putInt(8, 1); // GetInputFocus: root
-            case 98, 20 -> { } // No extensions or root properties in this fixture.
-            case 55, 60, 127 -> { return new byte[0]; } // Xlib default GC lifecycle and NoOp
-            default -> b.put(0, (byte) 0).put(1, (byte) 1).put(10, (byte) opcode);
-        }
+        b.putInt(TrueColor.VISUAL)
+                .put((byte) 4)
+                .put((byte) 8)
+                .putShort((short) 256)
+                .putInt(0xff0000)
+                .putInt(0xff00)
+                .putInt(0xff)
+                .putInt(0);
+        b.put(new byte[] {1, 0, 0, 0, 0, 0, 0, 0});
         return b.array();
     }
 }
