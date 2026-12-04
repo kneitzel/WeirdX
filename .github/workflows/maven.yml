@@ -32,10 +32,15 @@ jobs:
 
       - name: Check whether this run can publish
         id: publication
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          version=$(./mvnw -q -N help:evaluate -Dexpression=project.version -DforceStdout)
+          if [[ "$version" != *-SNAPSHOT ]]; then
+            echo '::notice::Release versions are published by the tag workflow. Running verification only.'
+            exit 0
+          fi
           if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
             echo 'publish=true' >> "$GITHUB_OUTPUT"
             exit 0
