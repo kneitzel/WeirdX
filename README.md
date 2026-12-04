@@ -134,7 +134,9 @@ AWT display sizing and dynamic backend selection. It is not applied. Import
 future upstream deltas separately, record origin/digest and affected files,
 and rerun the core and SSHAutoConnect transport checks.
 
-## Source and notices
+## License and notices
+
+WeirdX is distributed under the [GNU General Public License, version 2 or later](COPYING).
 
 See [file-level attribution](docs/debian-copyright), [NOTICE](NOTICE) and
 [COPYING](COPYING). Keymaps, DDX, JRexec, XJS and optional socket utilities
