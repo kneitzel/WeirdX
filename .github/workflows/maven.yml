@@ -1,0 +1,65 @@
+name: Maven CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maven-${{ github.ref }}
+  queue: max
+
+jobs:
+  maven:
+    name: Build Maven reactor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          java-package: jdk+jmods
+          overwrite-settings: false
+
+      - name: Check whether this run can publish
+        id: publication
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$GITHUB_SHA" == "$main_sha" ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::This commit has been superseded on main. Running verification only.'
+          fi
+
+      - name: Verify the reactor
+        if: steps.publication.outputs.publish != 'true'
+        run: ./mvnw -B -ntp -Ppublish-sources clean verify
+
+      - name: Verify and publish Maven snapshots to Gitea
+        if: steps.publication.outputs.publish == 'true'
+        env:
+          GITEA_MAVEN_TOKEN: ${{ secrets.GITEA_MAVEN_TOKEN }}
+        run: |
+          if [[ -z "$GITEA_MAVEN_TOKEN" ]]; then
+            ./mvnw -B -ntp -Ppublish-sources clean verify
+            echo '::error::Set the GITEA_MAVEN_TOKEN Actions secret to publish Maven snapshots.'
+            exit 1
+          fi
+          ./mvnw -B -ntp -Ppublish-sources --settings .github/maven-settings.xml \
+            clean deploy -DdeployAtEnd=true -Dmaven.deploy.skip=releases

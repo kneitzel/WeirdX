@@ -4,6 +4,12 @@
   <artifactId>weirdx-parent</artifactId>
   <version>2.0.0-SNAPSHOT</version>
   <packaging>pom</packaging>
+  <distributionManagement>
+    <repository>
+      <id>gitea-weirdx</id>
+      <url>https://gitea.neitzel.de/api/packages/konrad/maven</url>
+    </repository>
+  </distributionManagement>
   <modules>
     <module>core</module>
     <module>helper</module>
@@ -17,6 +23,7 @@
     <antrun.plugin>3.2.0</antrun.plugin>
     <compiler.plugin>3.16.0</compiler.plugin>
     <dependency.plugin>3.8.1</dependency.plugin>
+    <deploy.plugin>3.2.0</deploy.plugin>
     <surefire.plugin>3.6.1</surefire.plugin>
   </properties>
   <dependencyManagement>
@@ -39,8 +46,43 @@
     <pluginManagement>
       <plugins>
         <plugin><artifactId>maven-compiler-plugin</artifactId><version>${compiler.plugin}</version></plugin>
+        <plugin><artifactId>maven-deploy-plugin</artifactId><version>${deploy.plugin}</version></plugin>
         <plugin><artifactId>maven-surefire-plugin</artifactId><version>${surefire.plugin}</version></plugin>
       </plugins>
     </pluginManagement>
   </build>
+  <profiles>
+    <profile>
+      <id>publish-sources</id>
+      <build>
+        <plugins>
+          <plugin>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <version>${antrun.plugin}</version>
+            <inherited>false</inherited>
+            <executions>
+              <execution>
+                <id>attach-source-archive</id>
+                <phase>package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <mkdir dir="${project.build.directory}"/>
+                    <exec executable="git" dir="${project.basedir}" failonerror="true">
+                      <arg value="archive"/>
+                      <arg value="--format=zip"/>
+                      <arg value="--prefix=weirdx-${project.version}/"/>
+                      <arg value="--output=${project.build.directory}/weirdx-sources.zip"/>
+                      <arg value="HEAD"/>
+                    </exec>
+                    <attachartifact file="${project.build.directory}/weirdx-sources.zip" classifier="sources" type="zip"/>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
