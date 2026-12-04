@@ -110,6 +110,10 @@ final class DisplayState {
                 if (opcode == 44) return VirtualDesktop.extend(b, 40).array();
             }
             switch (opcode) {
+                case 36, 37 -> {
+                    size(q, 4);
+                    return VirtualDesktop.EMPTY;
+                }
                 case 14 -> {
                     return desktop.geometry(q, b);
                 }

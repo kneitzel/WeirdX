@@ -40,6 +40,7 @@ are set when the destination's event is queued.
 | Windows | 128 including root, 3 Mi pixels combined. Initial screen 640 × 480 logical pixels, resize range 32 × 32 to 1920 × 1080 subject to the pixel budget. |
 | Atoms, fonts, cursors and colormaps | Up to 512 atom table entries, 128 combined font and cursor IDs, and 32 colormaps including the default map. |
 | Input queues | Up to 256 events per client. Overflow closes that channel. |
+| Trusted server grab | Up to 250 ms and 16 deferred requests per display. Up to 128 KiB of deferred replies per client. |
 | Startup, partial setup/request, stalled write or helper exchange | 5 seconds each. Waiting for the first byte of the next request can remain idle. |
 | Ordinary shutdown | Wait 2 seconds after closing the input pipe, then terminate and wait up to 3 seconds. |
 

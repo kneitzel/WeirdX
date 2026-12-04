@@ -839,6 +839,30 @@ class CoreWireTest {
         }
     }
 
+    /** A trusted grab defers peer requests until release or its bounded lease expires. */
+    @org.junit.jupiter.api.Test
+    void boundedServerGrab() throws Exception {
+        try (var display = new Display(new Target(ByteOrder.LITTLE_ENDIAN, null));
+                var holder = display.connect(1);
+                var peer = display.connect(2)) {
+            holder.send(holder.request(36, 4));
+            peer.send(peer.request(43, 4));
+            assertTrue(peer.messages.isEmpty());
+            holder.roundTrip(holder.request(43, 4));
+            holder.send(holder.request(37, 4));
+            peer.accept(display.exchange(EVENTS, 2, new byte[0]));
+            peer.receiveThroughReply(1);
+
+            holder.send(holder.request(36, 4));
+            peer.send(peer.request(43, 4));
+            assertEquals(1, peer.messages.size());
+            Thread.sleep(350);
+            peer.accept(display.exchange(EVENTS, 2, new byte[0]));
+            peer.receiveThroughReply(2);
+            holder.roundTrip(holder.request(43, 4));
+        }
+    }
+
     /** Generates an untrusted MIT cookie with a lifetime and a revocation subscription. */
     private static ByteBuffer generate(Client trusted, int opcode, int timeout) throws IOException {
         return trusted.roundTrip(

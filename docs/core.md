@@ -37,6 +37,7 @@ lives in SSHAutoConnect under `prototypes/private-x11/verify-ui.sh`.
 | G | `CoreWireTest#rasterFunctionsAndClipping` |
 | N | `CoreWireTest#typedResourceErrors` |
 | V | `CoreWireTest#bitmapCursorLifecycle` |
+| G1 | `CoreWireTest#boundedServerGrab` |
 | A1 | `CoreWireTest#generatedAuthorizationsRestrictAndRevokeClients` (private policy) |
 | H | `DisplayHelperTest` |
 | UI | SSHAutoConnect `IsolationTest` via `verify-ui.sh`; an application trace exercises a subset of the listed operation |
@@ -98,8 +99,8 @@ the tests column means the behavior has no executable case listed here.
 | 33 | [GrabKey](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabKey) | — | — / Access, Value, Window / — | — | Passive key grabs, conflict rules and activation |
 | 34 | [UngrabKey](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabKey) | — | — / Value, Window / — | — | Release key/modifier grabs |
 | 35 | [AllowEvents](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:AllowEvents) | — | — / Value / — | — | Async/sync/replay transition on frozen devices |
-| 36 | [GrabServer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabServer) | — | — / — / — | — | Server-wide grab unavailable by design in bounded per-client transport |
-| 37 | [UngrabServer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabServer) | — | — / — / — | — | Server grab/release semantics unavailable |
+| 36 | [GrabServer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GrabServer) | D: bounded trusted grab on this display | — / — / — | G1 | The grab expires after 250 ms, and peer queues are bounded for liveness |
+| 37 | [UngrabServer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:UngrabServer) | D: resumes deferred requests for the holder | — / — / — | G1 | Standard servers may hold grabs indefinitely |
 | 38 | [QueryPointer](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:QueryPointer) | W/I: virtual position, child and modifier state | Reply / Window / — | UI | Pointer mask under native enter/leave and grab conditions |
 | 39 | [GetMotionEvents](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:GetMotionEvents) | — | Reply / Window / — | — | Motion sample history and time-range filtering |
 | 40 | [TranslateCoordinates](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html#requests:TranslateCoordinates) | W: hierarchy-relative coordinates and child hit | Reply / Window / — | — | Borders, clipping and mapped-state edge cases |

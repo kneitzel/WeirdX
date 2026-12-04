@@ -43,6 +43,21 @@ public final class DisplayHelper {
         try {
             in.readFully(cookie);
             var clients = new Client[CLIENTS + 1];
+            var grabs =
+                    new ServerGrab(
+                            (slot, request) -> {
+                                var client = clients[slot];
+                                if (client == null) throw new IOException("Unknown client");
+                                display.security.requireLive(slot);
+                                display.desktop.beginRequest(slot, ++client.sequence);
+                                byte[] reply =
+                                        display.reply(
+                                                slot,
+                                                ByteBuffer.wrap(request).order(client.order),
+                                                client.sequence);
+                                return display.desktop.eventsAndReply(slot, reply);
+                            },
+                            slot -> !display.security.restricted(slot));
             byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
             out.writeInt(VERSION);
             out.flush();
@@ -58,6 +73,7 @@ public final class DisplayHelper {
                 try {
                     synchronized (display.desktop) {
                         display.security.expire();
+                        grabs.advance();
                         response =
                                 switch (type) {
                                     case OPEN -> {
@@ -74,23 +90,21 @@ public final class DisplayHelper {
                                         var client = clients[slot];
                                         if (client == null) throw new IOException("Unknown client");
                                         display.security.requireLive(slot);
-                                        display.desktop.beginRequest(slot, ++client.sequence);
-                                        byte[] reply =
-                                                display.reply(
-                                                        slot,
-                                                        ByteBuffer.wrap(frame).order(client.order),
-                                                        client.sequence);
-                                        yield display.desktop.eventsAndReply(slot, reply);
+                                        yield grabs.request(slot, frame);
                                     }
                                     case EVENTS -> {
                                         if (length != 0 || clients[slot] == null)
                                             throw new IOException("Invalid event poll");
                                         display.security.requireLive(slot);
-                                        yield display.desktop.eventsAndReply(
-                                                slot, VirtualDesktop.EMPTY);
+                                        byte[] delayed = grabs.poll(slot);
+                                        yield delayed.length == 0
+                                                ? display.desktop.eventsAndReply(
+                                                        slot, VirtualDesktop.EMPTY)
+                                                : delayed;
                                     }
                                     case CLOSE -> {
                                         if (length != 0) throw new IOException("Invalid close");
+                                        grabs.closed(slot);
                                         display.release(slot);
                                         clients[slot] = null;
                                         yield new byte[0];
@@ -101,6 +115,7 @@ public final class DisplayHelper {
                 } catch (IOException rejected) {
                     if (type != OPEN) {
                         synchronized (display.desktop) {
+                            grabs.closed(slot);
                             display.release(slot);
                             clients[slot] = null;
                         }

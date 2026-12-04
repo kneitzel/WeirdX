@@ -40,7 +40,6 @@ final class VirtualCursor {
             throws DisplayState.ProtocolError {
         int width = source.getWidth(), height = source.getHeight();
         int hotX = u16(q, 28), hotY = u16(q, 30);
-        check(hotX < width && hotY < height, 8, 0);
         check(mask == null || (mask.getWidth() == width && mask.getHeight() == height), 8, 0);
         check(width <= MAX_SIZE && height <= MAX_SIZE, 11, 0);
         var roles = new byte[width * height];
@@ -51,7 +50,16 @@ final class VirtualCursor {
                         (byte) ((source.getRGB(column, row) & 1) == 0 ? 2 : 1);
             }
         }
-        var cursor = new VirtualCursor(width, height, hotX, hotY, roles);
+        // GTK uses X.Org's one-past-the-end hotspot convention for its invisible 1x1 cursor.
+        boolean blank = width == 1 && height == 1 && roles[0] == 0 && hotX <= 1 && hotY <= 1;
+        check(blank || (hotX < width && hotY < height), 8, 0);
+        var cursor =
+                new VirtualCursor(
+                        width,
+                        height,
+                        Math.min(hotX, width - 1),
+                        Math.min(hotY, height - 1),
+                        roles);
         cursor.recolor(q, 16);
         return cursor;
     }
