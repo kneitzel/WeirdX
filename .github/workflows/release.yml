@@ -83,6 +83,7 @@ jobs:
           java-version: '25'
           java-package: jdk+jmods
           overwrite-settings: false
+          cache: maven
 
       - name: Build the Unix app image
         if: runner.os != 'Windows'
@@ -137,6 +138,7 @@ jobs:
           java-version: '25'
           java-package: jdk+jmods
           overwrite-settings: false
+          cache: maven
 
       - name: Test and deploy the tagged version
         env:
