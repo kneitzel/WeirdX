@@ -1,10 +1,13 @@
 # WeirdX for SSHAutoConnect
 
-This fork preserves JCraft WeirdX 1.0.32 as its upstream baseline. Development
-continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and configuration
-may change incompatibly with 1.x. The helper serves authenticated X11 clients over private pipes and
-presents a virtual screen or separate native JavaFX windows. Build from the repository
-root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
+This fork for SSHAutoConnect is based on version 1.0.32 of the original project.
+[JCraft WeirdX](https://www.jcraft.com/weirdx/)
+
+Development continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and
+configuration may change incompatibly with 1.x. The helper serves authenticated
+X11 clients over private pipes and presents a virtual screen or separate native
+JavaFX windows. Build from the repository root with JDK 25.0.5.1 and
+`./mvnw clean verify`. No local display is required.
 
 ## Private display process
 
