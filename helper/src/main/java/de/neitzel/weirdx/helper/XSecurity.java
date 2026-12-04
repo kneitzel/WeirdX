@@ -45,6 +45,9 @@ final class XSecurity {
      */
     private final Authorization[] connections = new Authorization[DisplayProtocol.CLIENTS + 1];
 
+    /** Initial authorizations can be constrained by the server policy. */
+    private final boolean[] restrictedBootstrap = new boolean[connections.length];
+
     /** Next nonzero authorization ID. Separate from XIDs. */
     private int nextId = 1;
 
@@ -54,10 +57,13 @@ final class XSecurity {
     }
 
     /** Binds a client to its verified bootstrap or generated cookie at setup. */
-    void admit(int slot, byte[] frame, byte[] bootstrap) throws IOException {
+    void admit(int slot, byte[] frame, byte[] bootstrap, boolean restricted) throws IOException {
         byte[] setup = Setup.read(new DataInputStream(new ByteArrayInputStream(frame)));
         try {
-            if (Setup.usesCookie(setup, bootstrap)) return;
+            if (Setup.usesCookie(setup, bootstrap)) {
+                restrictedBootstrap[slot] = restricted;
+                return;
+            }
             for (var authorization : authorizations.values()) {
                 if (!Setup.usesCookie(setup, authorization.cookie)) continue;
                 connections[slot] = authorization;
@@ -73,7 +79,7 @@ final class XSecurity {
     /** Returns the fixed trust of an admitted connection. Server resources use slot zero. */
     boolean restricted(int slot) {
         var authorization = connections[slot];
-        return authorization != null && authorization.restricted;
+        return restrictedBootstrap[slot] || (authorization != null && authorization.restricted);
     }
 
     /** Rejects requests and event polls from an explicitly revoked live connection. */
@@ -87,6 +93,7 @@ final class XSecurity {
     void disconnected(int slot) {
         var authorization = connections[slot];
         connections[slot] = null;
+        restrictedBootstrap[slot] = false;
         if (authorization != null && --authorization.active == 0)
             authorization.idleSince = System.nanoTime();
         for (var entry : authorizations.values()) {

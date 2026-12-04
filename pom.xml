@@ -13,6 +13,7 @@
   <modules>
     <module>core</module>
     <module>helper</module>
+    <module>sshautoconnect-weirdx</module>
   </modules>
   <properties>
     <maven.compiler.release>25</maven.compiler.release>
@@ -24,6 +25,7 @@
     <compiler.plugin>3.16.0</compiler.plugin>
     <dependency.plugin>3.8.1</dependency.plugin>
     <deploy.plugin>3.2.0</deploy.plugin>
+    <jar.plugin>3.5.1</jar.plugin>
     <surefire.plugin>3.6.1</surefire.plugin>
   </properties>
   <dependencyManagement>
