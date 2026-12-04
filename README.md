@@ -2,8 +2,8 @@
 
 This fork preserves JCraft WeirdX 1.0.32 as its upstream baseline. Development
 continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and configuration
-may change incompatibly with 1.x. The pilot serves authenticated X11 clients over private pipes and
-presents one virtual screen in a JavaFX stage. Build from the repository
+may change incompatibly with 1.x. The helper serves authenticated X11 clients over private pipes and
+presents a virtual screen or separate native JavaFX windows. Build from the repository
 root with JDK 25.0.5.1 and `./mvnw clean verify`. No local display is required.
 
 ## Private display process
@@ -17,8 +17,9 @@ and XID base. Disconnect releases the client's pixmaps, GCs and selection
 ownership. Root properties survive client disconnect.
 
 **Private wire format.** All IPC integers are big-endian. The parent writes
-the four-byte protocol identifier 0x57580002 and a fresh 16-byte local
-cookie. The helper echoes the identifier when ready. Each frame has a one-byte
+the four-byte protocol identifier (0x57580002 for a virtual screen, or
+0x57580003 for rootless) and a fresh 16-byte local cookie. The helper echoes
+the selected identifier when ready. Each frame has a one-byte
 operation (open, request, close or poll events), one-byte slot, signed four-byte length
 and exactly that many payload bytes. Open carries a translated X setup.
 Request carries one complete X request in the client's wire order. Close and poll have no payload. The reply is a signed four-byte length and its bytes. Zero means
@@ -67,6 +68,22 @@ events originate in the stage. Focus loss releases held input. XWarpPointer
 updates virtual coordinates. The helper starts with a virtual US keymap and
 fixed-width font aliases. The core wire suite runs in both byte orders and
 can compare the helper with X.Org Xvfb. See [core coverage and test commands](docs/core.md).
+
+In rootless mode each mapped, managed InputOutput child of the virtual root
+gets a JavaFX stage. Its children are painted inside that stage. The helper
+uses the ICCCM `WM_TRANSIENT_FOR` hint for native ownership between windows
+of the same trust class. A same-client transient marked
+`_NET_WM_STATE_MODAL` is modal to its owner. Stage titles use a UTF-8
+`_NET_WM_NAME` or the ICCCM `WM_NAME` STRING.
+
+Native focus and pointer hit testing stay within the stage that receives
+the input. The stage resize changes only its own X window in logical pixels,
+while local Stage placement stays local. Closing a stage sends
+`WM_DELETE_WINDOW` to that X window. If the client omits the protocol, the
+helper destroys the selected X window. Unmapping or destroying a window hides
+its native stage. The local presentation owns root window management.
+Override-redirect popups, a separate X window manager, and a complete
+EWMH window manager are outside this mode.
 
 The core uses java.base. The helper adds java.desktop for offscreen drawing
 and the packaged JavaFX graphics modules for presentation. The native SSH/UI

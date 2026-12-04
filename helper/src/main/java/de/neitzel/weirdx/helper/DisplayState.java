@@ -24,6 +24,10 @@ final class DisplayState {
     /** Per-property cap. Each live property counts toward the display-wide entry limit. */
     static final int PROPERTY_BYTES = 4096;
 
+    /** Control and formatting characters that cannot become local window chrome. */
+    private static final java.util.regex.Pattern TITLE_CONTROLS =
+            java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}]");
+
     /** Owns the shared window tree, renderer and event queues. */
     final VirtualDesktop desktop;
 
@@ -37,7 +41,12 @@ final class DisplayState {
 
     /** Constructs a display whose first mapped window may request native presentation. */
     DisplayState(boolean visible) {
-        desktop = new VirtualDesktop(this, visible);
+        this(visible, false);
+    }
+
+    /** Constructs a display with a fixed presentation mode for its lifetime. */
+    DisplayState(boolean visible, boolean rootless) {
+        desktop = new VirtualDesktop(this, visible, rootless);
     }
 
     /** A zero-sized entry represents a GC. The other entries own software raster storage. */
@@ -352,6 +361,32 @@ final class DisplayState {
         return propertyAtom > 0 && properties.containsKey(propertyKey(window, propertyAtom));
     }
 
+    /** Reads a typed toplevel title from the UTF-8 EWMH hint or the ICCCM STRING. */
+    String windowTitle(int window) {
+        int utf8 = desktop.atomId("UTF8_STRING");
+        var preferred = properties.get(propertyKey(window, desktop.atomId("_NET_WM_NAME")));
+        String title = "";
+        if (utf8 != 0 && preferred != null && preferred.type == utf8 && preferred.format == 8)
+            title = new String(preferred.data, java.nio.charset.StandardCharsets.UTF_8);
+        if (title.isBlank()) {
+            var property = properties.get(propertyKey(window, desktop.atomId("WM_NAME")));
+            if (property != null && property.type == 31 && property.format == 8)
+                title = new String(property.data, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+        return TITLE_CONTROLS.matcher(title).replaceAll("").strip();
+    }
+
+    /** Returns the ICCCM owner XID when the transient property is a single WINDOW. */
+    int transientFor(int window) {
+        var property = properties.get(propertyKey(window, desktop.atomId("WM_TRANSIENT_FOR")));
+        return property != null
+                        && property.type == 33
+                        && property.format == 32
+                        && property.data.length == 4
+                ? ByteBuffer.wrap(property.data).getInt()
+                : 0;
+    }
+
     /** Drops the property storage of a destroyed window. */
     void dropProperties(int window) {
         properties.keySet().removeIf(k -> (int) (k >>> 32) == window);
@@ -453,9 +488,9 @@ final class DisplayState {
     }
 
     /** Gives the clicked client focus when the native stage supplies window management. */
-    void focusFromNativeClick(int target) {
+    void focusFromNativeWindow(int target) {
         focusTime = desktop.time();
-        revert = 2;
+        revert = (byte) (target == 0 ? 0 : 2);
         changeFocus(target);
     }
 

@@ -42,12 +42,15 @@ final class FxScreen {
     private volatile int width = 640, height = 480;
 
     /** Starts the toolkit outside the IPC dispatcher on the first mapped window. */
-    static void show(VirtualDesktop desktop) {
+    static void show(VirtualDesktop desktop, boolean rootless) {
         Runnable open =
                 () -> {
                     try {
                         Platform.setImplicitExit(false);
-                        if (!stopping) new FxScreen(desktop);
+                        if (!stopping) {
+                            if (rootless) new RootlessScreen(desktop);
+                            else new FxScreen(desktop);
+                        }
                         running = true;
                         if (stopping) Platform.exit();
                     } catch (RuntimeException | LinkageError failure) {
@@ -78,6 +81,11 @@ final class FxScreen {
         if (running) Platform.exit();
     }
 
+    /** Reports shutdown to the compositor in either presentation mode. */
+    static boolean stopping() {
+        return stopping;
+    }
+
     /** Installs stage-local mouse, key, focus and close handlers. */
     private FxScreen(VirtualDesktop desktop) {
         this.desktop = desktop;
@@ -87,7 +95,7 @@ final class FxScreen {
         stage.setScene(scene);
         scene.widthProperty().addListener((o, old, v) -> width = v.intValue());
         scene.heightProperty().addListener((o, old, v) -> height = v.intValue());
-        scene.addEventHandler(MouseEvent.ANY, this::mouse);
+        scene.addEventHandler(MouseEvent.ANY, event -> mouse(event, desktop::nativePointer));
         scene.addEventHandler(
                 ScrollEvent.SCROLL,
                 event -> {
@@ -112,12 +120,19 @@ final class FxScreen {
         Thread.ofPlatform().daemon().name("X screen compositor").start(this::present);
     }
 
+    /** Accepts a physical pointer event in the scene's logical units. */
+    @FunctionalInterface
+    interface Pointer {
+        /** Delivers the translated X core motion or button transition. */
+        void deliver(int x, int y, int type, int button);
+    }
+
     /** Translates a scene-local mouse event into X core motion and button transitions. */
-    private void mouse(MouseEvent event) {
+    static void mouse(MouseEvent event, Pointer pointer) {
         int x = (int) event.getSceneX(), y = (int) event.getSceneY();
         var type = event.getEventType();
         if (type == MouseEvent.MOUSE_MOVED || type == MouseEvent.MOUSE_DRAGGED) {
-            desktop.nativePointer(x, y, 6, 0);
+            pointer.deliver(x, y, 6, 0);
             return;
         }
         int button =
@@ -128,7 +143,7 @@ final class FxScreen {
                     default -> 0;
                 };
         if (button != 0 && (type == MouseEvent.MOUSE_PRESSED || type == MouseEvent.MOUSE_RELEASED))
-            desktop.nativePointer(x, y, type == MouseEvent.MOUSE_PRESSED ? 4 : 5, button);
+            pointer.deliver(x, y, type == MouseEvent.MOUSE_PRESSED ? 4 : 5, button);
     }
 
     /**
@@ -163,7 +178,7 @@ final class FxScreen {
     }
 
     /** Presents a virtual bitmap cursor only inside this JavaFX scene. */
-    private static Cursor fxCursor(VirtualCursor.Image cursor) {
+    static Cursor fxCursor(VirtualCursor.Image cursor) {
         if (cursor == null) return Cursor.DEFAULT;
         if (java.util.Arrays.stream(cursor.pixels()).allMatch(pixel -> pixel == 0))
             return Cursor.NONE;
@@ -191,6 +206,11 @@ final class FxScreen {
             image = new WritableImage(frame.width(), frame.height());
             view.setImage(image);
         }
+        copyPixels(image, frame);
+    }
+
+    /** Uploads a packed virtual drawable region to a JavaFX image. */
+    static void copyPixels(WritableImage image, VirtualDesktop.Frame frame) {
         var r = frame.region();
         image.getPixelWriter()
                 .setPixels(
@@ -205,7 +225,7 @@ final class FxScreen {
     }
 
     /** Returns the pilot US core keycode for a native key, or zero for an unmapped key. */
-    private static int keycode(KeyCode key) {
+    static int keycode(KeyCode key) {
         int symbol =
                 switch (key) {
                     case ENTER -> 0xff0d;

@@ -37,9 +37,11 @@ public final class DisplayHelper {
     /** Serializes bounded requests and native input with the shared display model. */
     private static void serve(DataInputStream in, DataOutputStream out, boolean visible)
             throws IOException {
-        if (in.readInt() != VERSION) throw new IOException("Unsupported private display protocol");
+        int version = in.readInt();
+        if (version != VERSION && version != ROOTLESS_VERSION)
+            throw new IOException("Unsupported private display protocol");
         byte[] cookie = new byte[16];
-        var display = new DisplayState(visible);
+        var display = new DisplayState(visible, version == ROOTLESS_VERSION);
         try {
             in.readFully(cookie);
             var clients = new Client[CLIENTS + 1];
@@ -59,7 +61,7 @@ public final class DisplayHelper {
                             },
                             slot -> !display.security.restricted(slot));
             byte[] vendor = ("WeirdX-" + UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);
-            out.writeInt(VERSION);
+            out.writeInt(version);
             out.flush();
             int type;
             while ((type = in.read()) != -1) {

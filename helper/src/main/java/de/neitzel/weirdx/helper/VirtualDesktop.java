@@ -60,6 +60,15 @@ final class VirtualDesktop {
     /** Whether mapping a window may start JavaFX. */
     final boolean visible;
 
+    /** Whether the native desktop manages the individual mapped X toplevels. */
+    private final boolean rootless;
+
+    /** Native focus owner and the stage anchoring local pointer hit testing. */
+    private Window nativeFocus, pointerStage;
+
+    /** Whether the pointer most recently left a native surface for the local desktop. */
+    private boolean pointerOutside;
+
     /** Virtual root coordinates, X state mask and last pointer window. */
     int pointerX, pointerY, modifiers, lastWindow = ROOT;
 
@@ -130,6 +139,9 @@ final class VirtualDesktop {
         /** Private drawable contents inside the border. */
         BufferedImage pixels;
 
+        /** Whether the independently composed native surface needs another image. */
+        boolean surfaceDirty = true;
+
         /** Allocates a window backing after admission by the display budget. */
         Window(int id, int owner, Window parent, int w, int h) {
             this.id = id;
@@ -185,9 +197,10 @@ final class VirtualDesktop {
     }
 
     /** Constructs the shared root and its offscreen pixel backing. */
-    VirtualDesktop(DisplayState state, boolean visible) {
+    VirtualDesktop(DisplayState state, boolean visible, boolean rootless) {
         this.state = state;
         this.visible = visible;
+        this.rootless = rootless;
         root = new Window(ROOT, 0, null, 640, 480);
         root.mapped = true;
         root.background = 0x65707a;
@@ -314,6 +327,11 @@ final class VirtualDesktop {
         return id;
     }
 
+    /** Looks up a window-manager hint without interning a new atom. */
+    int atomId(String name) {
+        return Math.max(0, atoms.indexOf(name));
+    }
+
     /** Resolves a live window ID or raises BadWindow. */
     Window window(int id) throws ProtocolError {
         var w = windows.get(id);
@@ -387,6 +405,11 @@ final class VirtualDesktop {
 
     /** Invalidates the window's screen-space bounds, including its border. */
     void changed(Window w) {
+        if (rootless) {
+            Window top = toplevel(w);
+            if (top != null) top.surfaceDirty = true;
+            return;
+        }
         if (w != null && w.viewable())
             damage(
                     new Rectangle(
@@ -433,6 +456,7 @@ final class VirtualDesktop {
                                 .putInt(8, w.id)
                                 .put(12, (byte) (mapped && w.overrideRedirect ? 1 : 0)));
         if (!mapped) {
+            if (pointerStage == w) rootlessPointerExited(w);
             state.revertFocus();
             return;
         }
@@ -440,7 +464,7 @@ final class VirtualDesktop {
         if (visible && !started && !w.inputOnly && w.viewable()) {
             started = true;
             changed(root);
-            FxScreen.show(this);
+            FxScreen.show(this, rootless);
         }
     }
 
@@ -532,6 +556,7 @@ final class VirtualDesktop {
             }
             if (bit == 11) {
                 check((value & ~0x1ffffff) == 0, 2, value);
+                check(!rootless || w != root || (value & REDIRECT) == 0, 10, 0);
                 int exclusive = value & ((1 << 2) | (1 << 18) | REDIRECT);
                 for (int other = 1; other < w.masks.length; other++)
                     check(other == slot || (w.masks[other] & exclusive) == 0, 10, 0);
@@ -914,7 +939,7 @@ final class VirtualDesktop {
             case 38 -> {
                 size(q, 8);
                 var w = window(id);
-                var child = childAt(w, pointerX, pointerY);
+                var child = rootless ? pointerChild(w) : childAt(w, pointerX, pointerY);
                 return b.put(1, (byte) 1)
                         .putInt(8, ROOT)
                         .putInt(12, child == null ? 0 : child.id)
@@ -1421,9 +1446,18 @@ final class VirtualDesktop {
 
     /** Returns the innermost mapped window beneath the virtual pointer. */
     private Window underPointer() {
-        Window current = root, child;
+        if (pointerOutside) return root;
+        Window current = managed(pointerStage) ? pointerStage : root, child;
         while ((child = childAt(current, pointerX, pointerY)) != null) current = child;
         return current;
+    }
+
+    /** Resolves the child on the actual pointer path for independent native surfaces. */
+    private Window pointerChild(Window ancestor) {
+        Window child = underPointer();
+        if (child == ancestor) return null;
+        while (child.parent != null && child.parent != ancestor) child = child.parent;
+        return child.parent == ancestor ? child : null;
     }
 
     /** Looks up a cursor bitmap pixmap and distinguishes resource and depth errors. */
@@ -1490,7 +1524,7 @@ final class VirtualDesktop {
         for (int mask : root.masks) if ((mask & REDIRECT) != 0) return;
         Window top = childAt(root, x, y);
         if (top != null && !top.overrideRedirect && !top.inputOnly)
-            state.focusFromNativeClick(top.id);
+            state.focusFromNativeWindow(top.id);
     }
 
     /** Converts a scroll gesture to a virtual button click. */
@@ -1501,8 +1535,44 @@ final class VirtualDesktop {
 
     /** Routes virtual pointer motion or a button transition and updates the state mask. */
     synchronized void pointer(int x, int y, int type, int button) {
+        pointerStage = null;
+        pointerOutside = false;
         pointerX = Math.clamp(x, 0, root.width() - 1);
         pointerY = Math.clamp(y, 0, root.height() - 1);
+        routePointer(type, button);
+    }
+
+    /** Sends local input from one native stage into its own X window tree. */
+    synchronized void rootlessPointer(Window stage, int x, int y, int type, int physicalButton) {
+        if (!managed(stage)) return;
+        int button = devices.button(physicalButton);
+        if (button == 0 && type != 6) return;
+        pointerStage = stage;
+        pointerOutside = false;
+        pointerX =
+                Math.clamp(
+                        stage.ax() + Math.clamp(x, 0, stage.width() - 1),
+                        Short.MIN_VALUE,
+                        Short.MAX_VALUE);
+        pointerY =
+                Math.clamp(
+                        stage.ay() + Math.clamp(y, 0, stage.height() - 1),
+                        Short.MIN_VALUE,
+                        Short.MAX_VALUE);
+        routePointer(type, button);
+    }
+
+    /** Ends hover on a native surface when the pointer leaves for the host desktop. */
+    synchronized void rootlessPointerExited(Window stage) {
+        if (pointerStage != stage) return;
+        input(windows.get(lastWindow), 32, 8, 3, false);
+        pointerStage = null;
+        pointerOutside = true;
+        lastWindow = ROOT;
+    }
+
+    /** Dispatches input from the current pointer position and stage. */
+    private void routePointer(int type, int button) {
         Window target = underPointer();
         if (target.id != lastWindow) {
             input(windows.get(lastWindow), 32, 8, 3, false);
@@ -1526,7 +1596,6 @@ final class VirtualDesktop {
 
     /** Routes an X keycode to the focused window and pairs releases with their presses. */
     synchronized void key(int code, boolean down) {
-        if (code == 0) return;
         Window target = state.focus == 1 ? underPointer() : windows.get(state.focus);
         if (target == root && state.focus == 1) {
             for (Window w : root.children.reversed())
@@ -1535,6 +1604,22 @@ final class VirtualDesktop {
                     break;
                 }
         }
+        dispatchKey(code, down, target);
+    }
+
+    /** Restricts host key events to the stage that has native focus. */
+    synchronized void rootlessKey(Window stage, int code, boolean down) {
+        if (nativeFocus != stage || !managed(stage)) return;
+        Window target =
+                state.focus == 1
+                        ? (pointerStage == stage ? underPointer() : stage)
+                        : windows.get(state.focus);
+        if (toplevel(target) == stage || !down) dispatchKey(code, down, target);
+    }
+
+    /** Routes a key to its selected X window and keeps releases paired with presses. */
+    private void dispatchKey(int code, boolean down, Window target) {
+        if (code == 0) return;
         if (down && target != null) pressed.put(code, target.id);
         else if (!down) {
             Integer id = pressed.remove(code);
@@ -1547,7 +1632,7 @@ final class VirtualDesktop {
     /** Releases held input in reverse acquisition order when native focus is lost. */
     synchronized void releaseInput() {
         for (int code : new ArrayList<>(pressed.keySet()).reversed()) {
-            if (code < 0) pointer(pointerX, pointerY, 5, -code);
+            if (code < 0) routePointer(5, -code);
             else key(code, false);
         }
         modifiers = 0;
@@ -1556,24 +1641,169 @@ final class VirtualDesktop {
     /** Requests WM_DELETE_WINDOW on each mapped top level or retires its unsupported client. */
     synchronized void closeScreen() {
         releaseInput();
-        int protocols = atoms.indexOf("WM_PROTOCOLS"), delete = atoms.indexOf("WM_DELETE_WINDOW");
         int wmState = atoms.indexOf("WM_STATE");
         var managed = new ArrayList<Window>();
         for (Window w : root.children) collectManaged(w, wmState, managed);
         for (Window w : managed.isEmpty() ? root.children : managed)
-            if (w.mapped) {
-                if (delete > 0 && state.hasAtom(w.id, protocols, delete)) {
-                    send(
-                            w.owner,
-                            33,
-                            32,
-                            e ->
-                                    e.putInt(4, w.id)
-                                            .putInt(8, protocols)
-                                            .putInt(12, delete)
-                                            .putInt(16, time()));
-                } else if (streams.containsKey(w.owner)) streams.get(w.owner).overflow = true;
+            if (w.mapped && !requestDelete(w) && streams.containsKey(w.owner))
+                streams.get(w.owner).overflow = true;
+    }
+
+    /** Finds the root child containing a window, or null for the root itself. */
+    private Window toplevel(Window window) {
+        if (window == null || window == root) return null;
+        while (window.parent != root && window.parent != null) window = window.parent;
+        return window.parent == root ? window : null;
+    }
+
+    /** Checks whether this exact, still-live window has an independent native stage. */
+    private boolean managed(Window window) {
+        return rootless
+                && window != null
+                && window.parent == root
+                && windows.get(window.id) == window
+                && window.mapped
+                && !window.inputOnly
+                && !window.overrideRedirect;
+    }
+
+    /**
+     * Reconciles native focus without letting remote X focus redirect host input to another stage.
+     */
+    synchronized void rootlessFocus(Window window, boolean focused) {
+        if (focused && managed(window)) {
+            if (nativeFocus != window) {
+                releaseInput();
+                nativeFocus = window;
+                if (toplevel(windows.get(state.focus)) != window)
+                    state.focusFromNativeWindow(window.id);
             }
+        } else if (nativeFocus == window) {
+            releaseInput();
+            nativeFocus = null;
+            state.focusFromNativeWindow(0);
+        }
+    }
+
+    /** Resizes a single native surface and publishes ConfigureNotify and exposure to X clients. */
+    synchronized boolean resizeRootless(Window window, int width, int height) {
+        if (!managed(window) || width < 1 || height < 1 || width > 1920 || height > 1080)
+            return false;
+        if (width == window.width() && height == window.height()) return true;
+        try {
+            resize(window, width, height);
+            return true;
+        } catch (ProtocolError limit) {
+            return false;
+        }
+    }
+
+    /** Closes only the requested toplevel, even if its client also owns other windows. */
+    synchronized void closeRootless(Window window) {
+        if (!managed(window)) return;
+        if (!requestDelete(window)) destroy(window);
+    }
+
+    /** Returns the transient owner only for acyclic, same-trust native relationships. */
+    private Window transientOwner(Window window) {
+        Window owner = null, current = window;
+        var chain = new HashSet<Window>();
+        chain.add(window);
+        while (true) {
+            Window next = windows.get(state.transientFor(current.id));
+            if (!managed(next)
+                    || state.security.restricted(window.owner)
+                            != state.security.restricted(next.owner)) return owner;
+            if (!chain.add(next)) return null;
+            if (owner == null) owner = next;
+            current = next;
+        }
+    }
+
+    /** One native surface snapshot, with image data present only when its drawable changed. */
+    record Surface(
+            Window window,
+            Window owner,
+            String title,
+            int x,
+            int y,
+            int width,
+            int height,
+            boolean modal,
+            Frame frame,
+            VirtualCursor.Image cursor) {
+        /** Keeps presentation metadata without retaining an uploaded pixel array. */
+        Surface withoutFrame() {
+            return frame == null
+                    ? this
+                    : new Surface(window, owner, title, x, y, width, height, modal, null, cursor);
+        }
+    }
+
+    /** Composes each visible toplevel independently without clipping it to the virtual root. */
+    synchronized java.util.List<Surface> snapshotRootless() {
+        var surfaces = new ArrayList<Surface>();
+        for (Window w : root.children) {
+            if (!managed(w)) continue;
+            Frame frame = null;
+            int width = w.width(), height = w.height();
+            if (w.surfaceDirty) {
+                w.surfaceDirty = false;
+                var image = Raster.image(width, height);
+                var graphics = image.createGraphics();
+                try {
+                    graphics.translate(-w.ax(), -w.ay());
+                    compose(w, graphics);
+                } finally {
+                    graphics.dispose();
+                }
+                frame =
+                        new Frame(
+                                width,
+                                height,
+                                true,
+                                new Rectangle(0, 0, width, height),
+                                image.getRGB(0, 0, width, height, null, 0, width));
+            }
+            var cursor =
+                    pointerStage == w
+                            ? cursorImage()
+                            : w.cursor != null
+                                    ? w.cursor.image()
+                                    : root.cursor == null ? null : root.cursor.image();
+            Window owner = transientOwner(w);
+            int modalAtom = atomId("_NET_WM_STATE_MODAL");
+            boolean modal =
+                    owner != null
+                            && owner.owner == w.owner
+                            && modalAtom != 0
+                            && state.hasAtom(w.id, atomId("_NET_WM_STATE"), modalAtom);
+            surfaces.add(
+                    new Surface(
+                            w,
+                            owner,
+                            state.windowTitle(w.id),
+                            w.x,
+                            w.y,
+                            width,
+                            height,
+                            modal,
+                            frame,
+                            cursor));
+        }
+        return surfaces;
+    }
+
+    /** Sends the ICCCM close request to the exact client window. */
+    private boolean requestDelete(Window w) {
+        int protocols = atomId("WM_PROTOCOLS"), delete = atomId("WM_DELETE_WINDOW");
+        if (delete == 0 || !state.hasAtom(w.id, protocols, delete)) return false;
+        send(
+                w.owner,
+                33,
+                32,
+                e -> e.putInt(4, w.id).putInt(8, protocols).putInt(12, delete).putInt(16, time()));
+        return true;
     }
 
     /** Finds the ICCCM client windows inside external window-manager decorations. */
