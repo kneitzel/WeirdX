@@ -11,12 +11,35 @@ JavaFX windows. Build from the repository root with JDK 25.0.5.1 and
 
 ## Maven snapshots
 
-GitHub Actions verifies pull requests and publishes the parent POM, core and
-helper JARs from `main` after the reactor passes. The parent snapshot includes
+GitHub Actions verifies pull requests and publishes the parent POM, core,
+helper and standalone server JARs from `main` after the reactor passes.
+The parent snapshot includes
 a ZIP archive with the `sources` classifier containing the exact source commit,
 including build scripts and notices. The publishing step reads the
 `GITEA_MAVEN_TOKEN` repository secret.
 [Gitea Maven package registry](https://gitea.neitzel.de/konrad/-/packages?type=maven)
+
+## Standalone X11 server
+
+The `sshautoconnect-weirdx` Maven module packages a separate launcher under
+`sshautoconnect-weirdx/target/app/`. Build it from the WeirdX repository with
+`./mvnw clean verify` and keep its entire platform image together. Run the
+launcher with `--help` for the supported options.
+
+Start a server with `--socket PATH --authority FILE`. The socket path must be
+free and should be inside a user-only directory. The server reads the first
+`MIT-MAGIC-COOKIE-1` entry from the supplied Xauthority file. Use a fresh file
+with a random cookie per display. Clients use ordinary X11 on a Unix-domain
+stream. Use a socket path that matches the client's local display address
+when connecting conventional X11 tools directly. The server opens no TCP port.
+
+`--untrusted` restricts the startup cookie through the server's X11 SECURITY
+policy. `--rootless` presents separate native windows, and `--headless`
+serves X11 without opening local windows. A process launcher can supply
+`--exit-on-stdin-eof` to tie the server's lifetime to its open input pipe.
+For SSHAutoConnect, install the launcher separately and point the app to it
+with `SSHAUTOCONNECT_WEIRDX`. Ship the source and build scripts for the exact
+revision when distributing the standalone image.
 
 ## Private display process
 

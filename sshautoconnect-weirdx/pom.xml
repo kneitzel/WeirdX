@@ -1,0 +1,62 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-parent</artifactId><version>2.0.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sshautoconnect-weirdx</artifactId>
+  <dependencies>
+    <dependency><groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-helper</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+  <build><plugins>
+    <plugin>
+      <artifactId>maven-jar-plugin</artifactId><version>${jar.plugin}</version>
+      <configuration><archive><manifest>
+        <mainClass>de.neitzel.weirdx.server.Main</mainClass><addClasspath>true</addClasspath>
+      </manifest></archive></configuration>
+    </plugin>
+    <plugin>
+      <artifactId>maven-dependency-plugin</artifactId><version>${dependency.plugin}</version>
+      <executions><execution><id>stage-runtime</id><phase>prepare-package</phase><goals><goal>copy-dependencies</goal></goals>
+        <configuration><includeScope>runtime</includeScope><outputDirectory>${project.build.directory}/package-input</outputDirectory></configuration>
+      </execution></executions>
+    </plugin>
+    <plugin>
+      <artifactId>maven-antrun-plugin</artifactId><version>${antrun.plugin}</version>
+      <executions>
+        <execution><id>clear-image-input</id><phase>generate-resources</phase><goals><goal>run</goal></goals>
+          <configuration><target><delete dir="${project.build.directory}/package-input"/></target></configuration>
+        </execution>
+        <execution><id>standalone-server-image</id><phase>package</phase><goals><goal>run</goal></goals>
+        <configuration><target>
+          <copy file="${project.build.directory}/${project.build.finalName}.jar" todir="${project.build.directory}/package-input"/>
+          <copy todir="${project.build.directory}/package-input">
+            <fileset dir="${maven.multiModuleProjectDirectory}" includes="COPYING,NOTICE"/>
+          </copy>
+          <move todir="${project.build.directory}/package-input/mods">
+            <fileset dir="${project.build.directory}/package-input" includes="javafx-*-linux*.jar,javafx-*-mac*.jar,javafx-*-win*.jar"/>
+          </move>
+          <delete><fileset dir="${project.build.directory}/package-input" includes="javafx-*.jar"/></delete>
+          <delete dir="${project.build.directory}/app"/>
+          <condition property="packager" value="${java.home}/bin/jpackage.exe" else="${java.home}/bin/jpackage"><os family="windows"/></condition>
+          <condition property="console" value="--win-console" else=""><os family="windows"/></condition>
+          <!-- macOS offscreen Java2D initializes Cocoa before JavaFX queries NSScreen. -->
+          <condition property="helper.awt.headless" value="false" else="true"><os family="mac"/></condition>
+          <loadresource property="helper.numeric.version">
+            <string value="${project.version}"/>
+            <filterchain><tokenfilter><replaceregex pattern="-.*" replace=""/></tokenfilter></filterchain>
+          </loadresource>
+          <exec executable="${packager}" failonerror="true">
+            <arg value="--app-version"/><arg value="${helper.numeric.version}"/>
+            <arg line="--type app-image --name SSHAutoConnect-WeirdX --add-modules java.desktop,jdk.unsupported,java.xml,jdk.unsupported.desktop"/>
+            <arg value="--dest"/><arg path="${project.build.directory}/app"/>
+            <arg value="--input"/><arg path="${project.build.directory}/package-input"/>
+            <arg value="--main-jar"/><arg value="${project.build.finalName}.jar"/>
+            <arg line="--main-class de.neitzel.weirdx.server.Main --java-options -Xmx64m --java-options -Djava.awt.headless=${helper.awt.headless} --java-options --enable-native-access=javafx.graphics --java-options --add-modules=javafx.graphics"/>
+            <arg value="--java-options"/><arg value="--module-path=$APPDIR/mods"/>
+            <arg line="${console}"/>
+          </exec>
+        </target></configuration>
+      </execution></executions>
+    </plugin>
+  </plugins></build>
+</project>
