@@ -4,6 +4,8 @@ import static de.neitzel.weirdx.helper.DisplayState.*;
 
 import java.awt.*;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorModel;
+import java.awt.image.WritableRaster;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
@@ -19,8 +21,21 @@ final class Raster {
 
     /** Drawing state copied from the X11 GC value list. */
     static final class GC {
+        /** Drawable depth used to interpret foreground, background and plane bits. */
+        final int depth;
+
+        /** X11 plane mask, initially all planes, and copy-exposure policy. */
+        int planeMask = -1;
+
+        boolean graphicsExposures = true;
+
+        /** Initializes the GC for one depth on the virtual screen. */
+        GC(int depth) {
+            this.depth = depth;
+        }
+
         /** Core colors, raster function, stroke width and clip origin. */
-        int foreground, background = 0xffffff, function = 3, lineWidth, clipX, clipY;
+        int foreground, background = 1, function = 3, lineWidth, clipX, clipY;
 
         /** Drawable clip expressed relative to the GC clip origin. */
         Shape clip;
@@ -29,15 +44,24 @@ final class Raster {
         void change(ByteBuffer q, int mask, int offset) throws ProtocolError {
             size(q, offset + 4 * Integer.bitCount(mask));
             check((mask & ~0x7fffff) == 0, 2, mask);
+            for (int bit = 0, pos = offset; bit < 23; ++bit) {
+                if ((mask & (1 << bit)) == 0) continue;
+                int value = q.getInt(pos);
+                pos += 4;
+                if (bit == 0) check(value >= 0 && value <= 15, 2, value);
+                if (bit == 16) check(value == 0 || value == 1, 2, value);
+            }
             for (int bit = 0; bit < 23; ++bit) {
                 if ((mask & (1 << bit)) == 0) continue;
                 int value = q.getInt(offset);
                 offset += 4;
                 switch (bit) {
                     case 0 -> function = value;
+                    case 1 -> planeMask = value;
                     case 2 -> foreground = value;
                     case 3 -> background = value;
                     case 4 -> lineWidth = Math.min(256, value & 0xffff);
+                    case 16 -> graphicsExposures = value != 0;
                     case 17 -> clipX = (short) value;
                     case 18 -> clipY = (short) value;
                     case 19 -> {
@@ -50,11 +74,66 @@ final class Raster {
             }
         }
 
+        /** Copies the selected drawing attributes from another compatible GC. */
+        void copyFrom(GC source, int mask) throws ProtocolError {
+            check((mask & ~0x7fffff) == 0, 2, mask);
+            check(depth == source.depth, 8, 0);
+            if ((mask & 1) != 0) function = source.function;
+            if ((mask & 2) != 0) planeMask = source.planeMask;
+            if ((mask & 4) != 0) foreground = source.foreground;
+            if ((mask & 8) != 0) background = source.background;
+            if ((mask & (1 << 4)) != 0) lineWidth = source.lineWidth;
+            if ((mask & (1 << 16)) != 0) graphicsExposures = source.graphicsExposures;
+            if ((mask & (1 << 17)) != 0) clipX = source.clipX;
+            if ((mask & (1 << 18)) != 0) clipY = source.clipY;
+            if ((mask & (1 << 19)) != 0) clip = source.clip;
+        }
+
+        /** Applies the bitwise core ALU and preserves destination planes outside the mask. */
+        int pixel(int source, int destination) {
+            int result =
+                    switch (function) {
+                        case 0 -> 0;
+                        case 1 -> source & destination;
+                        case 2 -> source & ~destination;
+                        case 3 -> source;
+                        case 4 -> ~source & destination;
+                        case 5 -> destination;
+                        case 6 -> source ^ destination;
+                        case 7 -> source | destination;
+                        case 8 -> ~(source | destination);
+                        case 9 -> ~(source ^ destination);
+                        case 10 -> ~destination;
+                        case 11 -> source | ~destination;
+                        case 12 -> ~source;
+                        case 13 -> ~source | destination;
+                        case 14 -> ~(source & destination);
+                        case 15 -> -1;
+                        default -> throw new IllegalStateException("Invalid GC function");
+                    };
+            int mask = planeMask & ((1 << depth) - 1);
+            return ((destination & ~mask) | (result & mask)) & ((1 << depth) - 1);
+        }
+
+        /** Tests the rectangle clip in drawable coordinates. */
+        boolean includes(int x, int y) {
+            return clip == null || clip.contains(x - clipX + .5, y - clipY + .5);
+        }
+
+        /** Provides a bit-exact composite for the software shape and text rasterizer. */
+        private Composite composite() {
+            return (sourceModel, destinationModel, hints) ->
+                    new RasterComposite(this, sourceModel, destinationModel);
+        }
+
         /** Creates a configured drawing context which the caller must dispose. */
         Graphics2D graphics(BufferedImage target) {
             var g = target.createGraphics();
             g.setColor(new Color(foreground));
-            if (function == 6) g.setXORMode(Color.BLACK);
+            if (depth != 24 || function != 3 || (planeMask & 0xffffff) != 0xffffff)
+                g.setComposite(composite());
+            g.setRenderingHint(
+                    RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
             g.setStroke(new BasicStroke(Math.max(1, lineWidth)));
             g.setFont(FIXED);
             if (clip != null) {
@@ -63,6 +142,35 @@ final class Raster {
                 g.translate(-clipX, -clipY);
             }
             return g;
+        }
+    }
+
+    /** Applies a GC to the opaque pixels covered by a Java2D primitive. */
+    private record RasterComposite(GC gc, ColorModel sourceModel, ColorModel destinationModel)
+            implements CompositeContext {
+        @Override
+        public void dispose() {}
+
+        @Override
+        public void compose(
+                java.awt.image.Raster source,
+                java.awt.image.Raster destination,
+                WritableRaster output) {
+            Object src = null, dst = null, pixel = null;
+            int width = Math.min(source.getWidth(), destination.getWidth());
+            int height = Math.min(source.getHeight(), destination.getHeight());
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++) {
+                    src = source.getDataElements(source.getMinX() + x, source.getMinY() + y, src);
+                    dst =
+                            destination.getDataElements(
+                                    destination.getMinX() + x, destination.getMinY() + y, dst);
+                    int color = sourceModel.getRGB(src);
+                    int old = destinationModel.getRGB(dst);
+                    int result = (color >>> 24) == 0 ? old : gc.pixel(color, old);
+                    pixel = destinationModel.getDataElements(result | 0xff000000, pixel);
+                    output.setDataElements(output.getMinX() + x, output.getMinY() + y, pixel);
+                }
         }
     }
 

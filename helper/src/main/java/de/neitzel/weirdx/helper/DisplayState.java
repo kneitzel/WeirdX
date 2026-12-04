@@ -1,60 +1,92 @@
 package de.neitzel.weirdx.helper;
 
-import static de.neitzel.weirdx.core.DisplayProtocol.FRAME_BYTES;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Pilot resources shared by the wire dispatcher and the stage under the virtual desktop monitor. */
+/**
+ * Pilot resources shared by the wire dispatcher and the stage under the virtual desktop monitor.
+ */
 final class DisplayState {
     /** Server-owned root window, distinct from None and PointerRoot. */
     static final int ROOT = 0x100;
+
     /** Maximum combined number of client GCs and pixmaps per display. */
     static final int RESOURCE_LIMIT = 128;
+
     /** Budget for 24-bit pixmaps stored as 32-bit pixels. */
     static final int PIXEL_BYTES = 4 * 1024 * 1024;
+
     /** Per-property cap. Each live property counts toward the display-wide entry limit. */
     static final int PROPERTY_BYTES = 4096;
 
     /** Owns the shared window tree, renderer and event queues. */
     final VirtualDesktop desktop;
+
     /** Constructs a display without native presentation for wire tests. */
-    DisplayState() { this(false); }
+    DisplayState() {
+        this(false);
+    }
+
     /** Constructs a display whose first mapped window may request native presentation. */
-    DisplayState(boolean visible) { desktop = new VirtualDesktop(this, visible); }
+    DisplayState(boolean visible) {
+        desktop = new VirtualDesktop(this, visible);
+    }
 
     /** A zero-sized entry represents a GC. The other entries own software raster storage. */
     record Drawable(int width, int height, int depth, java.awt.image.BufferedImage image) {}
+
     /** Bounded property with its atom type, element format and canonical big-endian payload. */
     private record Property(int type, int format, byte[] data) {}
-    /** Slot of the client that set the root window as selection owner. */
-    private final Map<Integer,Integer> selections = new HashMap<>();
+
+    /** Client, window and last-change time of one display-local selection. */
+    private record Selection(int slot, int window, int time) {}
+
+    /** Selections, retaining their timestamps after relinquishment or destruction. */
+    private final Map<Integer, Selection> selections = new HashMap<>();
+
     /** Window properties indexed by the window ID and property atom. */
-    private final Map<Long,Property> properties = new HashMap<>();
+    private final Map<Long, Property> properties = new LinkedHashMap<>();
+
     /** Display-wide XID namespace, including the owning client prefix. */
-    final Map<Integer,Drawable> resources = new HashMap<>();
+    final Map<Integer, Drawable> resources = new HashMap<>();
+
     /** Bytes reserved by all live pixmaps. */
     private int pixelBytes;
+
     /** Current focus, initially PointerRoot. */
     int focus = 1;
+
     /** X11 focus reversion policy returned by GetInputFocus. */
     private byte revert;
 
+    /** Last accepted focus-change timestamp, zero until the first request. */
+    private int focusTime;
+
     /** Drops resources and selections of a closed client, preserving root properties. */
     void release(int slot) {
-        resources.entrySet().removeIf(entry -> {
-            if (entry.getKey() >>> 21 != slot) return false;
-            pixelBytes -= 4 * entry.getValue().width * entry.getValue().height;
-            return true;
-        });
+        resources
+                .entrySet()
+                .removeIf(
+                        entry -> {
+                            if (entry.getKey() >>> 21 != slot) return false;
+                            pixelBytes -= 4 * entry.getValue().width * entry.getValue().height;
+                            return true;
+                        });
         desktop.release(slot);
-        properties.keySet().removeIf(key -> ((int)(key >>> 32)) >>> 21 == slot);
-        selections.values().removeIf(owner -> owner == slot);
+        properties.keySet().removeIf(key -> ((int) (key >>> 32)) >>> 21 == slot);
+        selections.replaceAll(
+                (atom, value) -> value.slot == slot ? new Selection(0, 0, value.time) : value);
     }
 
-    /** Dispatches at most one bounded wire request and returns its reply, error or empty acknowledgement. */
+    /**
+     * Dispatches at most one bounded wire request and returns its reply, error or empty
+     * acknowledgement.
+     */
     byte[] reply(int slot, ByteBuffer q, int sequence) throws IOException {
         if (q.capacity() < 4 || Short.toUnsignedInt(q.getShort(2)) * 4 != q.capacity())
             throw new IOException("Incomplete X request");
@@ -63,64 +95,119 @@ final class DisplayState {
         b.put(0, (byte) 1).putShort(2, (short) sequence);
         try {
             switch (opcode) {
-                case 14 -> { return desktop.geometry(q, b); }
-                case 18 -> { return changeProperty(q); }
-                case 20 -> { return getProperty(q, b); }
-                case 22 -> { return setSelection(slot, q); }
+                case 14 -> {
+                    return desktop.geometry(q, b);
+                }
+                case 18 -> {
+                    return changeProperty(q);
+                }
+                case 19 -> {
+                    size(q, 12);
+                    deleteProperty(desktop.window(q.getInt(4)), desktop.atom(q, 8));
+                    return VirtualDesktop.EMPTY;
+                }
+                case 20 -> {
+                    return getProperty(q, b);
+                }
+                case 21 -> {
+                    return listProperties(q, b);
+                }
+                case 114 -> {
+                    return rotateProperties(q);
+                }
+                case 22 -> {
+                    return setSelection(slot, q);
+                }
                 case 23 -> {
                     size(q, 8);
-                    b.putInt(8, selections.containsKey(desktop.atom(q, 4)) ? ROOT : 0);
+                    Selection owner = selections.get(desktop.atom(q, 4));
+                    b.putInt(8, owner == null ? 0 : owner.window);
                 }
-                case 42 -> { return setFocus(q); }
-                case 43 -> { size(q, 4); b.put(1, revert).putInt(8, focus); }
-                case 53, 55 -> { return create(slot, q, opcode); }
-                case 54, 60 -> { return free(q, opcode); }
-                case 72, 73 -> { return image(q, b, opcode); }
+                case 24 -> {
+                    return convertSelection(slot, q);
+                }
+                case 42 -> {
+                    return setFocus(q);
+                }
+                case 43 -> {
+                    size(q, 4);
+                    b.put(1, revert).putInt(8, focus);
+                }
+                case 53, 55 -> {
+                    return create(slot, q, opcode);
+                }
+                case 54, 60 -> {
+                    return free(q, opcode);
+                }
+                case 72, 73 -> {
+                    return image(q, b, opcode);
+                }
                 case 98 -> {
                     check(q.capacity() >= 8, 16, 0);
                     size(q, 8 + ((Short.toUnsignedInt(q.getShort(4)) + 3) & ~3));
                 }
-                case 127 -> { return new byte[0]; }
-                default -> { return desktop.request(slot, opcode, q, b); }
+                case 127 -> {
+                    return new byte[0];
+                }
+                default -> {
+                    return desktop.request(slot, opcode, q, b);
+                }
             }
         } catch (IndexOutOfBoundsException malformed) {
-            Arrays.fill(b.array(), (byte)0);
-            b.put(1,(byte)16).putShort(2,(short)sequence).put(10,(byte)opcode);
+            Arrays.fill(b.array(), (byte) 0);
+            b.put(1, (byte) 16).putShort(2, (short) sequence).put(10, (byte) opcode);
         } catch (ProtocolError e) {
             b.clear();
             Arrays.fill(b.array(), (byte) 0);
-            b.put(1, (byte) e.code).putShort(2, (short) sequence).putInt(4, e.value).put(10, (byte) opcode);
+            b.put(1, (byte) e.code)
+                    .putShort(2, (short) sequence)
+                    .putInt(4, e.value)
+                    .put(10, (byte) opcode);
         }
         return b.array();
     }
 
-    /** Replaces one bounded window property. */
+    /** Applies a bounded replacement, prepend or append, then notifies the window's observers. */
     private byte[] changeProperty(ByteBuffer q) throws ProtocolError {
         check(q.capacity() >= 24, 16, 0);
-        desktop.window(q.getInt(4));
+        var window = desktop.window(q.getInt(4));
         int atom = desktop.atom(q, 8);
         int type = desktop.atom(q, 12);
-        int bytes = q.getInt(20);
-        int format = q.get(16);
-        check(q.get(1) == 0 && (format == 8 || format == 16 || format == 32), 17, 0);
-        check(bytes >= 0 && bytes <= PROPERTY_BYTES / (format / 8), 11, 0);
-        bytes *= format / 8;
-        check(bytes >= 0 && bytes <= PROPERTY_BYTES, 11, 0);
-        check(q.capacity() == 24 + ((bytes + 3) & ~3), 16, 0);
-        long key = propertyKey(q, atom);
-        check(properties.containsKey(key) || properties.size() < 68, 11, 0);
+        int elements = q.getInt(20);
+        int format = Byte.toUnsignedInt(q.get(16)), mode = Byte.toUnsignedInt(q.get(1));
+        check(format == 8 || format == 16 || format == 32, 2, format);
+        check(mode <= 2, 2, mode);
+        int unit = format / 8;
+        long wireBytes = Integer.toUnsignedLong(elements) * unit;
+        check(wireBytes <= PROPERTY_BYTES, 11, 0);
+        int bytes = (int) wireBytes;
+        size(q, 24 + ((bytes + 3) & ~3));
+        long key = propertyKey(window.id, atom);
+        Property previous = properties.get(key);
+        check(previous != null || properties.size() < 68, 11, 0);
+        if (previous != null && mode != 0) {
+            check(previous.format == format && previous.type == type, 8, 0);
+            check(previous.data.length + bytes <= PROPERTY_BYTES, 11, 0);
+        }
         byte[] data = Arrays.copyOfRange(q.array(), 24, 24 + bytes);
         swapProperty(data, format, q.order());
+        if (previous != null && mode != 0) {
+            byte[] leading = mode == 1 ? data : previous.data;
+            byte[] trailing = mode == 1 ? previous.data : data;
+            data = Arrays.copyOf(leading, leading.length + trailing.length);
+            System.arraycopy(trailing, 0, data, leading.length, trailing.length);
+        }
         properties.put(key, new Property(type, format, data));
-        return new byte[0];
+        propertyChanged(window, atom, 0);
+        return VirtualDesktop.EMPTY;
     }
 
     /** Returns a length-limited slice of a window property. */
     private byte[] getProperty(ByteBuffer q, ByteBuffer b) throws ProtocolError {
         size(q, 24);
-        desktop.window(q.getInt(4));
+        var window = desktop.window(q.getInt(4));
         int atom = desktop.atom(q, 8);
-        long key = propertyKey(q, atom);
+        long key = propertyKey(window.id, atom);
         var property = properties.get(key);
         check(q.get(1) == 0 || q.get(1) == 1, 2, q.get(1));
         if (q.getInt(12) != 0) desktop.atom(q, 12);
@@ -132,27 +219,83 @@ final class DisplayState {
         }
         long start = 4L * Integer.toUnsignedLong(q.getInt(16));
         check(start <= property.data.length, 2, q.getInt(16));
-        int count = (int) Math.min(property.data.length - start, 4L * Integer.toUnsignedLong(q.getInt(20)));
+        int count =
+                (int)
+                        Math.min(
+                                property.data.length - start,
+                                4L * Integer.toUnsignedLong(q.getInt(20)));
         int remaining = property.data.length - (int) start - count;
         b.putInt(12, remaining).putInt(16, count / (property.format / 8));
-        if (q.get(1) == 1 && remaining == 0) properties.remove(key);
-        byte[] slice = Arrays.copyOfRange(property.data, (int) start, (int)start + count);
+        if (q.get(1) == 1 && remaining == 0) deleteProperty(window, atom);
+        byte[] slice = Arrays.copyOfRange(property.data, (int) start, (int) start + count);
         swapProperty(slice, property.format, q.order());
         return withData(b, slice, 0, count);
     }
 
-    /** Combines the unsigned window and atom IDs into one map key. */
-    private static long propertyKey(ByteBuffer q, int atom) {
-        return ((long) q.getInt(4) << 32) | Integer.toUnsignedLong(atom);
+    /** Lists the atoms of all live properties on this window. */
+    private byte[] listProperties(ByteBuffer q, ByteBuffer b) throws ProtocolError {
+        size(q, 8);
+        int window = desktop.window(q.getInt(4)).id;
+        int[] atoms =
+                properties.keySet().stream()
+                        .filter(key -> (int) (key >>> 32) == window)
+                        .mapToInt(Long::intValue)
+                        .toArray();
+        var reply = VirtualDesktop.extend(b, 32 + 4 * atoms.length);
+        reply.putShort(8, (short) atoms.length).position(32);
+        for (int atom : atoms) reply.putInt(atom);
+        return reply.array();
     }
-    /** Removes a single property from the named window. */
-    void deleteProperty(int window, int atom) {
-        properties.remove(((long)window << 32) | Integer.toUnsignedLong(atom));
+
+    /** Rotates property values atomically, generating events in the requested order. */
+    private byte[] rotateProperties(ByteBuffer q) throws ProtocolError {
+        check(q.capacity() >= 12, 16, 0);
+        int count = VirtualDesktop.u16(q, 8);
+        size(q, 12 + count * 4);
+        var window = desktop.window(q.getInt(4));
+        check(count <= 68, 8, 0);
+        var keys = new HashSet<Long>();
+        long[] ring = new long[count];
+        Property[] before = new Property[count];
+        for (int i = 0; i < count; i++) {
+            ring[i] = propertyKey(window.id, desktop.atom(q, 12 + i * 4));
+            before[i] = properties.get(ring[i]);
+            check(before[i] != null && keys.add(ring[i]), 8, 0);
+        }
+        if (count == 0) return VirtualDesktop.EMPTY;
+        int delta = Math.floorMod(q.getShort(10), count);
+        if (delta == 0) return VirtualDesktop.EMPTY;
+        for (int i = 0; i < count; i++) {
+            properties.put(ring[i], before[Math.floorMod(i - delta, count)]);
+            propertyChanged(window, (int) ring[i], 0);
+        }
+        return VirtualDesktop.EMPTY;
+    }
+
+    /** Combines the unsigned window and atom IDs into one map key. */
+    private static long propertyKey(int window, int atom) {
+        return ((long) window << 32) | Integer.toUnsignedLong(atom);
+    }
+
+    /** Removes a live property and emits its delete notification. */
+    private void deleteProperty(VirtualDesktop.Window window, int atom) {
+        if (properties.remove(propertyKey(window.id, atom)) != null)
+            propertyChanged(window, atom, 1);
+    }
+
+    /** Notifies clients selecting PropertyChange on the affected window. */
+    private void propertyChanged(VirtualDesktop.Window window, int atom, int state) {
+        int now = desktop.time();
+        desktop.event(
+                window,
+                1 << 22,
+                28,
+                e -> e.putInt(4, window.id).putInt(8, atom).putInt(12, now).put(16, (byte) state));
     }
 
     /** Tests whether a format-32 ATOM property contains the specified value. */
     boolean hasAtom(int window, int propertyAtom, int value) {
-        var property = properties.get(((long)window << 32) | Integer.toUnsignedLong(propertyAtom));
+        var property = properties.get(propertyKey(window, propertyAtom));
         if (property == null || property.type != 4 || property.format != 32) return false;
         var data = ByteBuffer.wrap(property.data);
         while (data.hasRemaining()) if (data.getInt() == value) return true;
@@ -160,7 +303,9 @@ final class DisplayState {
     }
 
     /** Drops the property storage of a destroyed window. */
-    void dropProperties(int window) { properties.keySet().removeIf(k -> (int)(k >>> 32) == window); }
+    void dropProperties(int window) {
+        properties.keySet().removeIf(k -> (int) (k >>> 32) == window);
+    }
 
     /** Reverses the bytes in each multi-byte element for little-endian clients. */
     private static void swapProperty(byte[] bytes, int format, java.nio.ByteOrder order) {
@@ -168,33 +313,124 @@ final class DisplayState {
         int unit = format / 8;
         for (int i = 0; i < bytes.length; i += unit) {
             for (int j = 0; j < unit / 2; j++) {
-                byte tmp = bytes[i+j]; bytes[i+j] = bytes[i+unit-1-j]; bytes[i+unit-1-j] = tmp;
+                byte tmp = bytes[i + j];
+                bytes[i + j] = bytes[i + unit - 1 - j];
+                bytes[i + unit - 1 - j] = tmp;
             }
         }
     }
 
-    /** Associates a selection with its owning client and root window. */
+    /** Updates the selection owner when the timestamp falls inside the permitted interval. */
     private byte[] setSelection(int slot, ByteBuffer q) throws ProtocolError {
         size(q, 16);
         int owner = q.getInt(4);
         int atom = desktop.atom(q, 8);
-        check(owner == ROOT || owner == 0, 3, owner);
-        check(q.getInt(12) == 0, 17, 0);
-        if (owner == 0) selections.remove(atom);
-        else selections.put(atom, slot);
-        return new byte[0];
+        if (owner != 0) desktop.window(owner);
+        int now = desktop.time();
+        int time = q.getInt(12) == 0 ? now : q.getInt(12);
+        var previous = selections.get(atom);
+        if (time - now > 0 || (previous != null && time - previous.time < 0))
+            return VirtualDesktop.EMPTY;
+        int nextSlot = owner == 0 ? 0 : slot;
+        if (previous != null && previous.slot != 0 && previous.slot != nextSlot)
+            desktop.send(
+                    previous.slot,
+                    29,
+                    0,
+                    e -> e.putInt(4, time).putInt(8, previous.window).putInt(12, atom));
+        selections.put(atom, new Selection(nextSlot, owner, time));
+        return VirtualDesktop.EMPTY;
     }
 
-    /** Updates this display’s input focus for CurrentTime. */
+    /** Notifies the owning client or reports an absent selection to the requestor. */
+    private byte[] convertSelection(int slot, ByteBuffer q) throws ProtocolError {
+        size(q, 24);
+        int requestor = desktop.window(q.getInt(4)).id, atom = desktop.atom(q, 8);
+        int target = desktop.atom(q, 12), property = q.getInt(16) == 0 ? 0 : desktop.atom(q, 16);
+        int time = q.getInt(20);
+        var owner = selections.get(atom);
+        if (owner == null || owner.slot == 0) {
+            desktop.send(
+                    slot,
+                    31,
+                    0,
+                    e ->
+                            e.putInt(4, time)
+                                    .putInt(8, requestor)
+                                    .putInt(12, atom)
+                                    .putInt(16, target));
+        } else {
+            desktop.send(
+                    owner.slot,
+                    30,
+                    0,
+                    e ->
+                            e.putInt(4, time)
+                                    .putInt(8, owner.window)
+                                    .putInt(12, requestor)
+                                    .putInt(16, atom)
+                                    .putInt(20, target)
+                                    .putInt(24, property));
+        }
+        return VirtualDesktop.EMPTY;
+    }
+
+    /** Relinquishes selections whose owner window is being destroyed. */
+    void selectionWindowDestroyed(int window) {
+        selections.replaceAll(
+                (atom, value) -> value.window == window ? new Selection(0, 0, value.time) : value);
+    }
+
+    /** Updates virtual focus in the allowed timestamp interval. */
     private byte[] setFocus(ByteBuffer q) throws ProtocolError {
         size(q, 12);
-        int target = q.getInt(4);
-        check(desktop.windows.containsKey(target) || target == 0 || target == 1, 3, target);
-        check(Byte.toUnsignedInt(q.get(1)) <= 2, 2, q.get(1));
-        check(q.getInt(8) == 0, 17, 0);
+        int target = q.getInt(4), policy = Byte.toUnsignedInt(q.get(1));
+        var window = target == 0 || target == 1 ? null : desktop.window(target);
+        check(policy <= 2, 2, policy);
+        check(window == null || window.viewable(), 8, 0);
+        int now = desktop.time(), time = q.getInt(8) == 0 ? now : q.getInt(8);
+        if (time - now > 0 || (focusTime != 0 && time - focusTime < 0)) return VirtualDesktop.EMPTY;
+        focusTime = time;
+        revert = (byte) policy;
+        changeFocus(target);
+        return VirtualDesktop.EMPTY;
+    }
+
+    /** Applies the reversion policy when the current focus window stops being viewable. */
+    void revertFocus() {
+        var old = desktop.windows.get(focus);
+        if (old == null || old.viewable()) return;
+        int target = revert;
+        if (revert == 2) {
+            var parent = old.parent;
+            while (parent != null && !parent.viewable()) parent = parent.parent;
+            target = parent == null ? 0 : parent.id;
+            revert = 0;
+        }
+        changeFocus(target);
+    }
+
+    /** Sends the focus transition to listeners on the immediate endpoints. */
+    private void changeFocus(int target) {
+        if (target == focus) return;
+        var old = desktop.windows.get(focus);
+        var next = desktop.windows.get(target);
         focus = target;
-        revert = q.get(1);
-        return new byte[0];
+        if (old != null) notifyFocus(old, next, 10);
+        if (next != null) notifyFocus(next, old, 9);
+    }
+
+    /** Emits a focus endpoint event with its ancestor relationship. */
+    private void notifyFocus(VirtualDesktop.Window window, VirtualDesktop.Window other, int type) {
+        int detail =
+                other == null
+                        ? 3
+                        : VirtualDesktop.descendsFrom(other, window)
+                                ? 2
+                                : VirtualDesktop.descendsFrom(window, other) ? 0 : 3;
+        for (int slot = 1; slot < window.masks.length; slot++)
+            if ((window.masks[slot] & (1 << 21)) != 0)
+                desktop.send(slot, type, detail, e -> e.putInt(4, window.id));
     }
 
     /** Admits a GC or pixmap within the client XID range and display budgets. */
@@ -203,7 +439,7 @@ final class DisplayState {
         int id = q.getInt(4);
         check(desktop.available(slot, id), 14, id);
         int drawable = q.getInt(8);
-        check(desktop.windows.containsKey(drawable) || isPixmap(drawable), 9, drawable);
+        desktop.surface(drawable);
         check(resources.size() < RESOURCE_LIMIT, 11, 0);
         int width = 0, height = 0, bytes = 0;
         if (opcode == 53) {
@@ -218,9 +454,12 @@ final class DisplayState {
         } else {
             int mask = q.getInt(12);
             size(q, 16 + 4 * Integer.bitCount(mask));
-            desktop.createGC(id, q, mask);
+            desktop.createGC(id, q, mask, desktop.depth(drawable));
         }
-        resources.put(id, new Drawable(width, height, q.get(1), width == 0 ? null : Raster.image(width, height)));
+        resources.put(
+                id,
+                new Drawable(
+                        width, height, q.get(1), width == 0 ? null : Raster.image(width, height)));
         pixelBytes += bytes;
         return new byte[0];
     }
@@ -230,14 +469,17 @@ final class DisplayState {
         size(q, 8);
         int id = q.getInt(4);
         var resource = resources.get(id);
-        check(resource != null && (resource.width > 0) == (opcode == 54), opcode == 54 ? 4 : 13, id);
+        check(
+                resource != null && (resource.width > 0) == (opcode == 54),
+                opcode == 54 ? 4 : 13,
+                id);
         resources.remove(id);
         desktop.gcs.remove(id);
         pixelBytes -= 4 * resource.width * resource.height;
         return new byte[0];
     }
 
-    /** Transfers a bounded rectangular ZPixmap image in the advertised LSB-first pixel format. */
+    /** Transfers a bounded rectangular packed or planar image. */
     private byte[] image(ByteBuffer q, ByteBuffer b, int opcode) throws ProtocolError {
         check(q.capacity() >= 20, 16, 0);
         int id = q.getInt(4);
@@ -253,12 +495,6 @@ final class DisplayState {
         return response;
     }
 
-    /** Tests whether the XID names pixel storage in this display. */
-    private boolean isPixmap(int id) {
-        var entry = resources.get(id);
-        return entry != null && entry.width > 0;
-    }
-
     /** Checks an opcode-specific wire size before accessing its fields. */
     static void size(ByteBuffer q, int expected) throws ProtocolError {
         check(q.capacity() == expected, 16, 0);
@@ -272,6 +508,7 @@ final class DisplayState {
     /** Ordinary X11 protocol failure delivered only to the requesting client. */
     static final class ProtocolError extends Exception {
         final int code, value;
+
         ProtocolError(int code, int value) {
             super(null, null, false, false);
             this.code = code;

@@ -14,6 +14,16 @@ final class VirtualDesktop {
     /** Empty acknowledgement for a request without an X reply. */
     static final byte[] EMPTY = new byte[0];
 
+    /** Per-client queue limit, with equivalent space reserved in a combined IPC response. */
+    private static final int EVENT_LIMIT = 256;
+
+    /** Masks for structure notifications on a window and its parent. */
+    private static final int STRUCTURE = 1 << 17, SUBSTRUCTURE = 1 << 19, REDIRECT = 1 << 20;
+
+    /** Largest single reply that always fits next to the bounded event queue. */
+    static final int REPLY_BYTES =
+            de.neitzel.weirdx.core.DisplayProtocol.FRAME_BYTES - EVENT_LIMIT * 32;
+
     /** Maximum number of live windows including the root. */
     static final int MAX_WINDOWS = 128;
 
@@ -38,6 +48,9 @@ final class VirtualDesktop {
     /** Per-channel bounded event queues. */
     final Map<Integer, EventStream> streams = new HashMap<>();
 
+    /** Foreign windows to preserve when their window manager disconnects. */
+    private final Map<Integer, Set<Window>> saveSets = new HashMap<>();
+
     /** Server-owned screen window. */
     final Window root;
 
@@ -46,6 +59,24 @@ final class VirtualDesktop {
 
     /** Virtual root coordinates, X state mask and last pointer window. */
     int pointerX, pointerY, modifiers, lastWindow = ROOT;
+
+    /** Colormap resources and static color capabilities of the default visual. */
+    private final TrueColor colors = new TrueColor();
+
+    /** Name of the core fixed-width font. */
+    private static final String FIXED_FONT =
+            "-misc-fixed-medium-r-normal--14-140-75-75-c-70-iso8859-1";
+
+    /** Built-in names, including the ISO-8859 face requested by Xt widgets. */
+    private static final java.util.List<String> FONT_NAMES =
+            java.util.List.of(
+                    "fixed",
+                    FIXED_FONT,
+                    "-misc-fixed-bold-r-normal--13-120-75-75-c-70-iso8859-1",
+                    "cursor");
+
+    /** Mappings owned by this virtual display. */
+    private final VirtualInput devices = new VirtualInput();
 
     /** Destination of each held key or button. Negative keys denote mouse buttons. */
     private final Map<Integer, Integer> pressed = new LinkedHashMap<>();
@@ -64,7 +95,7 @@ final class VirtualDesktop {
         final int id, owner;
 
         /** Enclosing window, or null for the root. */
-        final Window parent;
+        Window parent;
 
         /** Children in bottom-to-top stacking order. */
         final ArrayList<Window> children = new ArrayList<>();
@@ -78,8 +109,17 @@ final class VirtualDesktop {
         /** Mapping state independent of ancestor visibility. */
         boolean mapped;
 
+        /** Window class and window-manager override attribute. */
+        boolean inputOnly, overrideRedirect;
+
+        /** Event masks stopped at this window during propagation. */
+        int doNotPropagate;
+
         /** X bit gravity. Zero discards old pixels on resize. */
         int bitGravity;
+
+        /** Installed or selectable colormap associated with this window. */
+        int colormap = TrueColor.DEFAULT_MAP;
 
         /** Private drawable contents inside the border. */
         BufferedImage pixels;
@@ -129,6 +169,9 @@ final class VirtualDesktop {
         /** Revokes the channel on overflow or a close without WM protocol support. */
         boolean overflow;
 
+        /** Last request processed for this recipient. */
+        int sequence;
+
         /** Creates an empty event queue in the negotiated byte order. */
         EventStream(ByteOrder order) {
             this.order = order;
@@ -151,41 +194,43 @@ final class VirtualDesktop {
         streams.put(slot, new EventStream(order));
     }
 
-    /** Drains this slot using its latest processed sequence or rejects a retired queue. */
-    byte[] events(int slot, int sequence) throws IOException {
+    /** Records a processed request before it can generate notifications. */
+    void beginRequest(int slot, int sequence) {
+        streams.get(slot).sequence = sequence;
+    }
+
+    /** Delivers the ordered queue before the request reply, or rejects a retired stream. */
+    byte[] eventsAndReply(int slot, byte[] reply) throws IOException {
         var stream = streams.get(slot);
         if (stream == null || stream.overflow) throw new IOException("Client event stream closed");
-        if (stream.events.isEmpty()) return EMPTY;
-        var result = ByteBuffer.allocate(32 * stream.events.size()).order(stream.order);
-        while (!stream.events.isEmpty()) {
-            int pos = result.position();
-            result.put(stream.events.remove()).putShort(pos + 2, (short) sequence);
-        }
-        return result.array();
+        if (stream.events.isEmpty()) return reply;
+        var result = ByteBuffer.allocate(32 * stream.events.size() + reply.length);
+        while (!stream.events.isEmpty()) result.put(stream.events.remove());
+        return result.put(reply).array();
     }
 
     /** Encodes the type-specific fields of a core event. */
-    private interface Fields {
+    interface Fields {
         /** Writes event data at absolute offsets in client byte order. */
         void write(ByteBuffer event);
     }
 
     /** Appends an event, revoking only this queue if its limit has been reached. */
-    private void send(int slot, int type, int detail, Fields fields) {
+    void send(int slot, int type, int detail, Fields fields) {
         var stream = streams.get(slot);
         if (stream == null || stream.overflow) return;
-        if (stream.events.size() >= 256) {
+        if (stream.events.size() >= EVENT_LIMIT) {
             stream.overflow = true;
             return;
         }
         var e = ByteBuffer.allocate(32).order(stream.order);
-        e.put(0, (byte) type).put(1, (byte) detail);
+        e.put(0, (byte) type).put(1, (byte) detail).putShort(2, (short) stream.sequence);
         fields.write(e);
         stream.events.add(e.array());
     }
 
     /** Delivers a window notification to each interested client. */
-    private void event(Window w, int mask, int type, Fields fields) {
+    void event(Window w, int mask, int type, Fields fields) {
         for (int s = 1; s < w.masks.length; s++)
             if ((w.masks[s] & mask) != 0) send(s, type, 0, fields);
     }
@@ -193,13 +238,45 @@ final class VirtualDesktop {
     /** Destroys resources owned by the slot and drops its event selections. */
     void release(int slot) {
         streams.remove(slot);
-        for (var w : new ArrayList<>(windows.values())) {
+        for (Window w : windows.values()) w.masks[slot] = 0;
+        restoreSaveSet(slot);
+        for (Window w : new ArrayList<>(windows.values()))
             if (w.owner == slot && windows.containsKey(w.id)) destroy(w);
-            w.masks[slot] = 0;
-        }
         gcs.keySet().removeIf(id -> id >>> 21 == slot);
         fonts.removeIf(id -> id >>> 21 == slot);
         cursors.removeIf(id -> id >>> 21 == slot);
+        colors.release(slot, this);
+    }
+
+    /** Restores saved windows whose ancestors are being retired and maps them if necessary. */
+    private void restoreSaveSet(int slot) {
+        var saved = saveSets.remove(slot);
+        if (saved == null) return;
+        for (Window w : saved) {
+            Window survivor = w.parent;
+            for (Window ancestor = w.parent; ancestor != null; ancestor = ancestor.parent)
+                if (ancestor.owner == slot) survivor = ancestor.parent;
+            if (survivor != w.parent)
+                moveToParent(
+                        w,
+                        survivor,
+                        w.ax() - w.border - survivor.ax(),
+                        w.ay() - w.border - survivor.ay(),
+                        slot);
+            if (!w.mapped) map(w, true, slot);
+        }
+    }
+
+    /** Updates the caller's set of windows to preserve on disconnect. */
+    private void changeSaveSet(int slot, ByteBuffer q) throws ProtocolError {
+        size(q, 8);
+        var w = window(q.getInt(4));
+        int mode = Byte.toUnsignedInt(q.get(1));
+        check(mode <= 1, 2, mode);
+        check(w.owner != slot && w != root, 8, 0);
+        var saved = saveSets.computeIfAbsent(slot, key -> new LinkedHashSet<>());
+        if (mode == 0) saved.add(w);
+        else saved.remove(w);
     }
 
     /** Verifies ownership of a prospective XID and uniqueness across resource types. */
@@ -208,7 +285,8 @@ final class VirtualDesktop {
                 && !windows.containsKey(id)
                 && !state.resources.containsKey(id)
                 && !fonts.contains(id)
-                && !cursors.contains(id);
+                && !cursors.contains(id)
+                && !colors.contains(id);
     }
 
     /** Resolves an atom from the request or raises BadAtom. */
@@ -228,15 +306,18 @@ final class VirtualDesktop {
     /** Returns a drawable backing or raises BadDrawable. */
     BufferedImage surface(int id) throws ProtocolError {
         var w = windows.get(id);
-        if (w != null) return w.pixels;
+        if (w != null) {
+            check(!w.inputOnly, 9, id);
+            return w.pixels;
+        }
         var d = state.resources.get(id);
         check(d != null && d.image() != null, 9, id);
         return d.image();
     }
 
     /** Installs drawing attributes after validating the GC value list. */
-    void createGC(int id, ByteBuffer q, int mask) throws ProtocolError {
-        var gc = new Raster.GC();
+    void createGC(int id, ByteBuffer q, int mask, int depth) throws ProtocolError {
+        var gc = new Raster.GC(depth);
         gc.change(q, mask, 16);
         gcs.put(id, gc);
     }
@@ -245,6 +326,18 @@ final class VirtualDesktop {
     Raster.GC gc(int id) throws ProtocolError {
         var g = gcs.get(id);
         check(g != null, 13, id);
+        return g;
+    }
+
+    /** Returns the pixel depth of a validated drawable. */
+    int depth(int drawable) {
+        return windows.containsKey(drawable) ? 24 : state.resources.get(drawable).depth();
+    }
+
+    /** Resolves a GC compatible with the specified drawable. */
+    private Raster.GC drawingContext(int id, int drawable) throws ProtocolError {
+        var g = gc(id);
+        check(g.depth == depth(drawable), 8, 0);
         return g;
     }
 
@@ -287,7 +380,7 @@ final class VirtualDesktop {
 
     /** Queues exposure for the visible subtree. */
     private void expose(Window w) {
-        if (!w.viewable()) return;
+        if (!w.viewable() || w.inputOnly) return;
         event(
                 w,
                 1 << 15,
@@ -300,37 +393,131 @@ final class VirtualDesktop {
     }
 
     /** Updates mapping and lazily starts presentation on first use. */
-    private void map(Window w, boolean mapped) {
+    private void map(Window w, boolean mapped, int requester) {
         if (w == root || w.mapped == mapped) return;
+        if (mapped
+                && !w.overrideRedirect
+                && redirect(
+                        w.parent,
+                        requester,
+                        REDIRECT,
+                        20,
+                        0,
+                        e -> e.putInt(4, w.parent.id).putInt(8, w.id))) return;
         changed(w);
         w.mapped = mapped;
         changed(w);
-        event(w, 1 << 17, mapped ? 19 : 18, e -> e.putInt(4, w.id).putInt(8, w.id));
-        if (mapped) {
-            expose(w);
-            if (visible && !started && w.viewable()) {
-                started = true;
-                changed(root);
-                FxScreen.show(this);
+        structure(
+                w,
+                mapped ? 19 : 18,
+                (e, recipient) ->
+                        e.putInt(4, recipient)
+                                .putInt(8, w.id)
+                                .put(12, (byte) (mapped && w.overrideRedirect ? 1 : 0)));
+        if (!mapped) {
+            state.revertFocus();
+            return;
+        }
+        expose(w);
+        if (visible && !started && !w.inputOnly && w.viewable()) {
+            started = true;
+            changed(root);
+            FxScreen.show(this);
+        }
+    }
+
+    /** Sends a window-manager request to the other client holding the redirect mask. */
+    private boolean redirect(
+            Window w, int requester, int mask, int type, int detail, Fields fields) {
+        for (int slot = 1; slot < w.masks.length; slot++) {
+            if (slot != requester && (w.masks[slot] & mask) != 0) {
+                send(slot, type, detail, fields);
+                return true;
             }
         }
+        return false;
+    }
+
+    /** Encodes a tree notification for either the affected window or its parent. */
+    private interface StructureFields {
+        /** Writes fields including the selected event window. */
+        void write(ByteBuffer event, int recipient);
+    }
+
+    /** Reports a structural transition to interested clients on both levels. */
+    private void structure(Window w, int type, StructureFields fields) {
+        event(w, STRUCTURE, type, e -> fields.write(e, w.id));
+        if (w.parent != null)
+            event(w.parent, SUBSTRUCTURE, type, e -> fields.write(e, w.parent.id));
     }
 
     /** Retires the subtree and invalidates its former pixels. */
     private void destroy(Window w) {
         if (w == root) return;
-        changed(w);
+        map(w, false, w.owner);
         for (var child : new ArrayList<>(w.children)) destroy(child);
-        if (state.focus == w.id) state.focus = 1;
+        structure(w, 17, (e, recipient) -> e.putInt(4, recipient).putInt(8, w.id));
         state.dropProperties(w.id);
+        state.selectionWindowDestroyed(w.id);
+        for (var saved : saveSets.values()) saved.remove(w);
         w.parent.children.remove(w);
         windows.remove(w.id);
+    }
+
+    /** Moves an existing window between parents without changing its resource ownership. */
+    private void reparent(int slot, ByteBuffer q) throws ProtocolError {
+        size(q, 16);
+        Window w = window(q.getInt(4)), parent = window(q.getInt(8));
+        check(w != root && !descendsFrom(parent, w) && (!parent.inputOnly || w.inputOnly), 8, 0);
+        moveToParent(w, parent, q.getShort(12), q.getShort(14), slot);
+    }
+
+    /** Moves a window after parent validation, retaining its backing and XID. */
+    private void moveToParent(Window w, Window parent, int x, int y, int slot) {
+        Window old = w.parent;
+        boolean mapped = w.mapped;
+        map(w, false, slot);
+        old.children.remove(w);
+        parent.children.add(w);
+        w.parent = parent;
+        w.x = x;
+        w.y = y;
+        StructureFields fields =
+                (e, recipient) ->
+                        e.putInt(4, recipient)
+                                .putInt(8, w.id)
+                                .putInt(12, parent.id)
+                                .putShort(16, (short) w.x)
+                                .putShort(18, (short) w.y)
+                                .put(20, (byte) (w.overrideRedirect ? 1 : 0));
+        structure(w, 21, fields);
+        if (old != parent) event(old, SUBSTRUCTURE, 21, e -> fields.write(e, old.id));
+        if (mapped) map(w, true, slot);
     }
 
     /** Reads the selected window attributes from a padded wire request. */
     private void attrs(int slot, Window w, ByteBuffer q, int pos, int mask) throws ProtocolError {
         size(q, pos + 4 * Integer.bitCount(mask));
         check((mask & ~0x7fff) == 0, 2, mask);
+        check(!w.inputOnly || (mask & ~0x5a20) == 0, 8, 0);
+        // Validate the selected fields before changing a live window.
+        for (int bit = 0, offset = pos; bit < 15; bit++) {
+            if ((mask & (1 << bit)) == 0) continue;
+            int value = q.getInt(offset);
+            offset += 4;
+            if (bit == 4) check(value >= 0 && value <= 10, 2, value);
+            if (bit == 9) check(value == 0 || value == 1, 2, value);
+            if (bit == 13) {
+                if (value != 0) colors.validate(value);
+                else check(w.parent != null && w.parent.colormap != 0, 8, 0);
+            }
+            if (bit == 11) {
+                check((value & ~0x1ffffff) == 0, 2, value);
+                int exclusive = value & ((1 << 2) | (1 << 18) | REDIRECT);
+                for (int other = 1; other < w.masks.length; other++)
+                    check(other == slot || (w.masks[other] & exclusive) == 0, 10, 0);
+            }
+        }
         for (int bit = 0; bit < 15; bit++)
             if ((mask & (1 << bit)) != 0) {
                 int v = q.getInt(pos);
@@ -338,11 +525,17 @@ final class VirtualDesktop {
                 switch (bit) {
                     case 1 -> w.background = v;
                     case 3 -> w.borderColor = v;
-                    case 4 -> {
-                        check(v >= 0 && v <= 10, 2, v);
-                        w.bitGravity = v;
-                    }
+                    case 4 -> w.bitGravity = v;
+                    case 9 -> w.overrideRedirect = v != 0;
                     case 11 -> w.masks[slot] = v;
+                    case 12 -> w.doNotPropagate = v;
+                    case 13 -> {
+                        int map = v == 0 ? w.parent.colormap : v;
+                        if (map != w.colormap) {
+                            w.colormap = map;
+                            colors.notify(w, true, this);
+                        }
+                    }
                     default -> {}
                 }
             }
@@ -352,32 +545,43 @@ final class VirtualDesktop {
     private void resize(Window w, int width, int height) throws ProtocolError {
         budget(width, height, w);
         changed(w);
-        if (width != w.width() || height != w.height()) {
+        boolean sizeChanged = width != w.width() || height != w.height();
+        if (sizeChanged) {
             var old = w.pixels;
             w.pixels = Raster.image(width, height);
             fill(w, 0, 0, width, height);
             if (w.bitGravity != 0) {
                 int dx = width - old.getWidth(), dy = height - old.getHeight();
-                int column = w.bitGravity==10 ? 0 : (w.bitGravity-1)%3;
-                int row = w.bitGravity==10 ? 0 : (w.bitGravity-1)/3;
+                int column = w.bitGravity == 10 ? 0 : (w.bitGravity - 1) % 3;
+                int row = w.bitGravity == 10 ? 0 : (w.bitGravity - 1) / 3;
                 var g = w.pixels.createGraphics();
-                try { g.drawImage(old,dx*column/2,dy*row/2,null); } finally { g.dispose(); }
+                try {
+                    g.drawImage(old, dx * column / 2, dy * row / 2, null);
+                } finally {
+                    g.dispose();
+                }
             }
         }
         changed(w);
-        event(
+        int next = w.parent == null ? 0 : w.parent.children.indexOf(w) + 1;
+        int above =
+                w.parent != null && next < w.parent.children.size()
+                        ? w.parent.children.get(next).id
+                        : 0;
+        structure(
                 w,
-                1 << 17,
                 22,
-                e ->
-                        e.putInt(4, w.id)
+                (e, recipient) ->
+                        e.putInt(4, recipient)
                                 .putInt(8, w.id)
+                                .putInt(12, above)
                                 .putShort(16, (short) w.x)
                                 .putShort(18, (short) w.y)
                                 .putShort(20, (short) width)
                                 .putShort(22, (short) height)
-                                .putShort(24, (short) w.border));
-        expose(w);
+                                .putShort(24, (short) w.border)
+                                .put(26, (byte) (w.overrideRedirect ? 1 : 0)));
+        if (sizeChanged) expose(w);
     }
 
     /** Applies native scene dimensions and adjusts the single top-level pilot window. */
@@ -400,13 +604,171 @@ final class VirtualDesktop {
         }
     }
 
+    /** Validates ConfigureWindow, then applies geometry and stacking or redirects it to the WM. */
+    private void configure(int slot, ByteBuffer q) throws ProtocolError {
+        check(q.capacity() >= 12, 16, 0);
+        Window w = window(q.getInt(4));
+        int mask = u16(q, 8);
+        size(q, 12 + 4 * Integer.bitCount(mask));
+        check((mask & ~127) == 0, 2, mask);
+        int[] values = {w.x, w.y, w.width(), w.height(), w.border, 0, 0};
+        for (int bit = 0, p = 12; bit < values.length; bit++)
+            if ((mask & (1 << bit)) != 0) {
+                values[bit] = q.getInt(p);
+                p += 4;
+            }
+        if (w == root) return;
+        int x = (short) values[0], y = (short) values[1];
+        int width = values[2] & 0xffff, height = values[3] & 0xffff, border = values[4] & 0xffff;
+        int mode = values[6];
+        check(width != 0 && height != 0, 2, 0);
+        check(mode >= 0 && mode <= 4, 2, mode);
+        check(!w.inputOnly || border == 0, 8, 0);
+        Window sibling = (mask & 32) == 0 ? null : window(values[5]);
+        check(
+                sibling == null || ((mask & 64) != 0 && sibling != w && sibling.parent == w.parent),
+                8,
+                0);
+        if (!w.overrideRedirect
+                && redirect(
+                        w.parent,
+                        slot,
+                        REDIRECT,
+                        23,
+                        mode,
+                        e ->
+                                e.putInt(4, w.parent.id)
+                                        .putInt(8, w.id)
+                                        .putInt(12, values[5])
+                                        .putShort(16, (short) x)
+                                        .putShort(18, (short) y)
+                                        .putShort(20, (short) width)
+                                        .putShort(22, (short) height)
+                                        .putShort(24, (short) border)
+                                        .putShort(26, (short) mask))) return;
+        boolean resized = width != w.width() || height != w.height();
+        boolean resizeBlocked =
+                resized
+                        && redirect(
+                                w,
+                                slot,
+                                1 << 18,
+                                25,
+                                0,
+                                e ->
+                                        e.putInt(4, w.id)
+                                                .putShort(8, (short) width)
+                                                .putShort(10, (short) height));
+        int nextWidth = resizeBlocked ? w.width() : width,
+                nextHeight = resizeBlocked ? w.height() : height;
+        budget(nextWidth, nextHeight, w);
+        changed(w);
+        boolean restacked =
+                (mask & 64) != 0
+                        && restack(
+                                w,
+                                sibling,
+                                mode,
+                                new Rectangle(
+                                        x, y, nextWidth + 2 * border, nextHeight + 2 * border));
+        if (!restacked
+                && w.x == x
+                && w.y == y
+                && w.border == border
+                && w.width() == nextWidth
+                && w.height() == nextHeight) return;
+        w.x = x;
+        w.y = y;
+        w.border = border;
+        resize(w, nextWidth, nextHeight);
+    }
+
+    /** Reorders a window using X11 stacking modes and overlap in the requested geometry. */
+    private boolean restack(Window w, Window sibling, int mode, Rectangle geometry) {
+        var stack = w.parent.children;
+        int index = stack.indexOf(w);
+        int target;
+        if (mode <= 1) {
+            target =
+                    sibling == null
+                            ? (mode == 0 ? stack.size() : 0)
+                            : stack.indexOf(sibling) + (mode == 0 ? 1 : 0);
+        } else {
+            boolean covered = false, covers = false;
+            if (!w.mapped || w.inputOnly) return false;
+            for (int i = 0; i < stack.size(); i++) {
+                Window other = stack.get(i);
+                if (i == index
+                        || (sibling != null && other != sibling)
+                        || !overlaps(other, geometry)) continue;
+                if (i > index) covered = true;
+                else covers = true;
+            }
+            if ((mode == 2 || mode == 4) && covered) target = stack.size();
+            else if ((mode == 3 || mode == 4) && covers) target = 0;
+            else return false;
+        }
+        if (target > index) target--;
+        if (target == index) return false;
+        stack.remove(index);
+        stack.add(target, w);
+        return true;
+    }
+
+    /** Tests whether the mapped InputOutput window overlaps the proposed sibling rectangle. */
+    private static boolean overlaps(Window w, Rectangle region) {
+        return w.mapped
+                && !w.inputOnly
+                && region.intersects(w.x, w.y, w.width() + 2 * w.border, w.height() + 2 * w.border);
+    }
+
+    /** Raises the lowest occluded or lowers the highest occluding window. */
+    private void circulate(int slot, ByteBuffer q) throws ProtocolError {
+        size(q, 8);
+        Window parent = window(q.getInt(4));
+        int direction = Byte.toUnsignedInt(q.get(1));
+        check(direction <= 1, 2, direction);
+        var stack = parent.children;
+        var ordered = direction == 0 ? stack : stack.reversed();
+        for (int i = 0; i < ordered.size(); i++) {
+            Window w = ordered.get(i);
+            if (!w.mapped || w.inputOnly) continue;
+            var bounds =
+                    new Rectangle(w.x, w.y, w.width() + 2 * w.border, w.height() + 2 * w.border);
+            boolean obscured =
+                    ordered.subList(i + 1, ordered.size()).stream()
+                            .anyMatch(other -> overlaps(other, bounds));
+            if (!obscured) continue;
+            if (redirect(
+                    parent,
+                    slot,
+                    REDIRECT,
+                    27,
+                    0,
+                    e -> e.putInt(4, parent.id).putInt(8, w.id).put(16, (byte) direction))) return;
+            changed(w);
+            restack(w, null, direction, bounds);
+            structure(
+                    w,
+                    26,
+                    (e, recipient) ->
+                            e.putInt(4, recipient).putInt(8, w.id).put(16, (byte) direction));
+            return;
+        }
+    }
+
+    /** Server clock used by events and timestamp-sensitive core operations. */
+    int time() {
+        return (int) (System.nanoTime() / 1_000_000L);
+    }
+
     /** Encodes GetGeometry for a window or pixmap. */
     byte[] geometry(ByteBuffer q, ByteBuffer b) throws ProtocolError {
         size(q, 8);
         int id = q.getInt(4);
-        var image = surface(id);
         var w = windows.get(id);
-        b.put(1, (byte) (w == null ? state.resources.get(id).depth() : 24))
+        var image = w == null ? surface(id) : w.pixels;
+        b.put(1, (byte) (w == null ? state.resources.get(id).depth() : w.inputOnly ? 0 : 24))
                 .putInt(8, ROOT)
                 .putShort(16, (short) image.getWidth())
                 .putShort(18, (short) image.getHeight());
@@ -426,76 +788,82 @@ final class VirtualDesktop {
                 int w = u16(q, 16), h = u16(q, 18);
                 budget(w, h, null);
                 check(windows.size() < MAX_WINDOWS, 11, 0);
+                int clazz = u16(q, 22), depth = Byte.toUnsignedInt(q.get(1)), visual = q.getInt(24);
+                check(clazz <= 2, 2, clazz);
+                boolean inputOnly = clazz == 2 || (clazz == 0 && parent.inputOnly);
+                int border = u16(q, 20);
+                check(
+                        inputOnly
+                                ? depth == 0 && border == 0
+                                : !parent.inputOnly && (depth == 0 || depth == 24),
+                        8,
+                        0);
+                check(visual == 0 || visual == TrueColor.VISUAL, 8, visual);
                 var win = new Window(id, slot, parent, w, h);
+                win.inputOnly = inputOnly;
+                win.colormap = inputOnly ? 0 : parent.colormap;
                 win.x = q.getShort(12);
                 win.y = q.getShort(14);
-                win.border = u16(q, 20);
+                win.border = border;
                 win.background = parent.background;
                 attrs(slot, win, q, 32, q.getInt(28));
-                fill(win, 0, 0, w, h);
+                if (!inputOnly) fill(win, 0, 0, w, h);
                 parent.children.add(win);
                 windows.put(id, win);
+                event(
+                        parent,
+                        SUBSTRUCTURE,
+                        16,
+                        e ->
+                                e.putInt(4, parent.id)
+                                        .putInt(8, id)
+                                        .putShort(12, (short) win.x)
+                                        .putShort(14, (short) win.y)
+                                        .putShort(16, (short) w)
+                                        .putShort(18, (short) h)
+                                        .putShort(20, (short) border)
+                                        .put(22, (byte) (win.overrideRedirect ? 1 : 0)));
             }
             case 2 -> attrs(slot, window(id), q, 12, q.getInt(8));
             case 3 -> {
                 size(q, 8);
                 var w = window(id);
                 var r = extend(b, 44);
-                r.putInt(8, 3)
-                        .putShort(12, (short) 1)
+                r.putInt(8, TrueColor.VISUAL)
+                        .putShort(12, (short) (w.inputOnly ? 2 : 1))
+                        .put(14, (byte) w.bitGravity)
                         .putInt(16, -1)
-                        .put(25, (byte) 1)
+                        .put(25, (byte) (colors.isInstalled(w.colormap) ? 1 : 0))
                         .put(26, (byte) (w.viewable() ? 2 : w.mapped ? 1 : 0))
-                        .putInt(28, 2)
+                        .put(27, (byte) (w.overrideRedirect ? 1 : 0))
+                        .putInt(28, w.colormap)
                         .putInt(32, Arrays.stream(w.masks).reduce(0, (a, v) -> a | v))
-                        .putInt(36, w.masks[slot]);
+                        .putInt(36, w.masks[slot])
+                        .putShort(40, (short) w.doNotPropagate);
                 return r.array();
             }
             case 4 -> {
                 size(q, 8);
                 destroy(window(id));
             }
+            case 5 -> {
+                size(q, 8);
+                for (var child : new ArrayList<>(window(id).children)) destroy(child);
+            }
+            case 6 -> changeSaveSet(slot, q);
+            case 7 -> reparent(slot, q);
             case 8, 10 -> {
                 size(q, 8);
-                map(window(id), op == 8);
+                map(window(id), op == 8, slot);
             }
             case 9, 11 -> {
                 size(q, 8);
-                for (var child : window(id).children) map(child, op == 9);
+                for (var child : window(id).children) map(child, op == 9, slot);
             }
-            case 12 -> {
-                var w = window(id);
-                int mask = u16(q, 8);
-                size(q, 12 + 4 * Integer.bitCount(mask));
-                int width = w.width(),
-                        height = w.height(),
-                        p = 12,
-                        x = w.x,
-                        y = w.y,
-                        border = w.border;
-                check((mask & ~127) == 0, 2, mask);
-                for (int bit = 0; bit < 7; bit++)
-                    if ((mask & (1 << bit)) != 0) {
-                        int v = q.getInt(p);
-                        p += 4;
-                        switch (bit) {
-                            case 0 -> x = (short) v;
-                            case 1 -> y = (short) v;
-                            case 2 -> width = v & 65535;
-                            case 3 -> height = v & 65535;
-                            case 4 -> border = v & 65535;
-                            default -> {}
-                        }
-                    }
-                if (w == root) return EMPTY;
-                budget(width, height, w);
-                changed(w);
-                w.x = x;
-                w.y = y;
-                w.border = border;
-                resize(w, width, height);
-            }
+            case 12 -> configure(slot, q);
+            case 13 -> circulate(slot, q);
             case 15 -> {
+                size(q, 8);
                 var w = window(id);
                 var r = extend(b, 32 + 4 * w.children.size());
                 r.putInt(8, ROOT)
@@ -517,15 +885,14 @@ final class VirtualDesktop {
                 return b.putInt(8, Math.max(0, atom)).array();
             }
             case 17 -> {
+                size(q, 8);
                 var name = atoms.get(atom(q, 4)).getBytes(StandardCharsets.ISO_8859_1);
                 b.putShort(8, (short) name.length);
                 return withData(b, name, 0, name.length);
             }
-            case 19 -> {
-                window(id);
-                state.deleteProperty(id, atom(q, 8));
-            }
+            case 25 -> sendEvent(q);
             case 38 -> {
+                size(q, 8);
                 var w = window(id);
                 var child = childAt(w, pointerX, pointerY);
                 return b.put(1, (byte) 1)
@@ -539,6 +906,7 @@ final class VirtualDesktop {
                         .array();
             }
             case 40 -> {
+                size(q, 16);
                 var src = window(id);
                 var dst = window(q.getInt(8));
                 int x = src.ax() + q.getShort(12), y = src.ay() + q.getShort(14);
@@ -574,7 +942,10 @@ final class VirtualDesktop {
                 check(available(slot, id), 14, id);
                 check(fonts.size() + cursors.size() < 128, 11, 0);
                 if (op == 45) {
-                    string(q, 12, u16(q, 8));
+                    int length = u16(q, 8);
+                    size(q, 12 + ((length + 3) & ~3));
+                    String name = string(q, 12, length).toLowerCase(Locale.ROOT);
+                    check(FONT_NAMES.stream().anyMatch(font -> fontMatches(name, font)), 15, 0);
                     fonts.add(id);
                 } else {
                     size(q, 32);
@@ -590,11 +961,17 @@ final class VirtualDesktop {
                 check(cursors.contains(id), 6, id);
             }
             case 47 -> {
+                size(q, 8);
                 check(fonts.contains(id) || gcs.containsKey(id), 7, id);
                 return fontInfo(b, null);
             }
             case 48 -> {
-                int n = (q.capacity() - 8) / 2 - (q.get(1) != 0 ? 1 : 0);
+                check(q.capacity() >= 8, 16, 0);
+                check(fonts.contains(id) || gcs.containsKey(id), 7, id);
+                int odd = Byte.toUnsignedInt(q.get(1));
+                check(odd <= 1, 2, odd);
+                int n = (q.capacity() - 8) / 2 - odd;
+                check(n >= 0, 16, 0);
                 return b.putShort(8, (short) 11)
                         .putShort(10, (short) 3)
                         .putShort(12, (short) 11)
@@ -604,32 +981,38 @@ final class VirtualDesktop {
                         .array();
             }
             case 49, 50 -> {
-                String pattern = string(q, 8, u16(q, 6)).toLowerCase(Locale.ROOT);
-                boolean match =
-                        u16(q, 4) > 0
-                                && (pattern.equals("fixed")
-                                        || pattern.equals("*")
-                                        || (!pattern.contains("jis")
-                                                && (pattern.contains("iso8859-1")
-                                                        || pattern.endsWith("iso8859-*"))));
-                String fixed = "-misc-fixed-medium-r-normal--14-140-75-75-c-70-iso8859-1";
+                int length = u16(q, 6);
+                size(q, 8 + ((length + 3) & ~3));
+                String pattern = string(q, 8, length).toLowerCase(Locale.ROOT);
+                var matching =
+                        FONT_NAMES.stream()
+                                .filter(font -> fontMatches(pattern, font))
+                                .limit(u16(q, 4))
+                                .toList();
                 if (op == 49) {
-                    if (!match) return b.array();
-                    byte[] name = fixed.getBytes(StandardCharsets.US_ASCII);
-                    byte[] list = new byte[1 + name.length];
-                    list[0] = (byte) name.length;
-                    System.arraycopy(name, 0, list, 1, name.length);
-                    b.putShort(8, (short) 1);
-                    return withData(b, list, 0, list.length);
+                    int bytes = matching.stream().mapToInt(name -> 1 + name.length()).sum();
+                    var list = extend(b, 32 + bytes);
+                    list.putShort(8, (short) matching.size()).position(32);
+                    for (String name : matching) {
+                        list.put((byte) name.length())
+                                .put(name.getBytes(StandardCharsets.US_ASCII));
+                    }
+                    return list.array();
                 }
-                byte[] end = extend(b, 60).array();
-                if (!match) return end;
-                byte[] info = fontInfo(b, fixed);
-                byte[] both = Arrays.copyOf(info, info.length + end.length);
-                System.arraycopy(end, 0, both, info.length, end.length);
-                return both;
+                var replies = new java.io.ByteArrayOutputStream();
+                for (String name : matching) replies.writeBytes(fontInfo(b, name));
+                replies.writeBytes(extend(b, 60).array());
+                return replies.toByteArray();
+            }
+            case 52 -> {
+                size(q, 4);
+                return b.array();
             }
             case 56 -> gc(id).change(q, q.getInt(8), 12);
+            case 57 -> {
+                size(q, 16);
+                gc(q.getInt(8)).copyFrom(gc(id), q.getInt(12));
+            }
             case 59 -> {
                 var gc = gc(id);
                 check(
@@ -649,6 +1032,7 @@ final class VirtualDesktop {
             case 61 -> {
                 size(q, 16);
                 var w = window(id);
+                check(!w.inputOnly, 8, 0);
                 int x = q.getShort(8), y = q.getShort(10);
                 fill(
                         w,
@@ -657,70 +1041,49 @@ final class VirtualDesktop {
                         u16(q, 12) == 0 ? w.width() - x : u16(q, 12),
                         u16(q, 14) == 0 ? w.height() - y : u16(q, 14));
                 changed(w);
-                if (q.get(1) != 0) expose(w);
-            }
-            case 62 -> {
-                size(q, 28);
-                var src = surface(id);
-                int dst = q.getInt(8);
-                var g = gc(q.getInt(12)).graphics(surface(dst));
-                int sx = q.getShort(16),
-                        sy = q.getShort(18),
-                        x = q.getShort(20),
-                        y = q.getShort(22),
-                        w = u16(q, 24),
-                        h = u16(q, 26);
-                try {
-                    g.drawImage(src, x, y, x + w, y + h, sx, sy, sx + w, sy + h, null);
-                } finally {
-                    g.dispose();
+                if (q.get(1) != 0 && w.viewable()) {
+                    int width = u16(q, 12) == 0 ? w.width() - x : u16(q, 12);
+                    int height = u16(q, 14) == 0 ? w.height() - y : u16(q, 14);
+                    var part =
+                            new Rectangle(x, y, width, height)
+                                    .intersection(new Rectangle(0, 0, w.width(), w.height()));
+                    if (!part.isEmpty())
+                        event(
+                                w,
+                                1 << 15,
+                                12,
+                                e ->
+                                        e.putInt(4, w.id)
+                                                .putShort(8, (short) part.x)
+                                                .putShort(10, (short) part.y)
+                                                .putShort(12, (short) part.width)
+                                                .putShort(14, (short) part.height));
                 }
-                changed(windows.get(dst));
             }
+            case 62, 63 -> copyDrawable(slot, op, q);
             case 64, 65, 66, 67, 68, 69, 70, 71, 74, 75, 76, 77 -> {
-                Raster.draw(q, op, surface(id), gc(q.getInt(8)));
+                Raster.draw(q, op, surface(id), drawingContext(q.getInt(8), id));
                 changed(windows.get(id));
             }
-            case 84 -> {
-                size(q, 16);
-                int red = u16(q, 8), green = u16(q, 10), blue = u16(q, 12);
-                return b.putShort(8, (short) red)
-                        .putShort(10, (short) green)
-                        .putShort(12, (short) blue)
-                        .putInt(16, (red >>> 8) << 16 | (green >>> 8) << 8 | (blue >>> 8))
-                        .array();
+            case 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92 -> {
+                return colors.request(slot, op, q, b, this);
             }
-            case 91 -> {
-                int n = (q.capacity() - 8) / 4;
-                check(n >= 0 && n <= 4096, 16, 0);
-                var r = extend(b, 32 + 8 * n);
-                r.putShort(8, (short) n);
-                for (int i = 0; i < n; i++) {
-                    int rgb = q.getInt(8 + 4 * i);
-                    for (int j = 0; j < 3; j++)
-                        r.putShort(
-                                32 + 8 * i + 2 * j, (short) (((rgb >>> (16 - 8 * j)) & 255) * 257));
-                }
-                return r.array();
+            case 44 -> {
+                return devices.queryKeymap(q, b, pressed.keySet());
             }
+            case 99 -> {
+                size(q, 4);
+                return b.array();
+            }
+            case 100 -> devices.changeKeyboard(q, this);
             case 101 -> {
-                int start = Byte.toUnsignedInt(q.get(4)), n = Byte.toUnsignedInt(q.get(5));
-                check(start >= 8 && start + n <= 256, 2, start);
-                var r = extend(b, 32 + 8 * n);
-                r.put(1, (byte) 2);
-                for (int i = 0; i < 2 * n; i++) {
-                    int k = (start - 9) * 2 + i;
-                    if (k >= 0 && k < CoreTables.US_KEYSYMS.length)
-                        r.putInt(32 + 4 * i, CoreTables.US_KEYSYMS[k]);
-                }
-                return r.array();
+                return devices.keyboard(q, b);
             }
-            case 119 -> {
-                var r = extend(b, 48);
-                r.put(1, (byte) 2);
-                r.position(32);
-                r.put(new byte[] {50, 62, 66, 0, 37, 105, 64, 108, 77, 0, 0, 0, 0, 0, 0, 0});
-                return r.array();
+            case 116, 117 -> {
+                return devices.pointerMapping(q, b, button -> pressed.containsKey(-button), this);
+            }
+            case 118, 119 -> {
+                return devices.modifierMapping(q, b, pressed.keySet(), this);
             }
             case 28, 29 -> {
                 /* Passive grabs have no global effect in the pilot. */
@@ -728,6 +1091,61 @@ final class VirtualDesktop {
             default -> throw new ProtocolError(1, 0);
         }
         return EMPTY;
+    }
+
+    /** Publishes MappingNotify to every live core client. */
+    void mappingChanged(int request, int start, int count) {
+        for (int slot : streams.keySet())
+            send(
+                    slot,
+                    34,
+                    0,
+                    e -> e.put(4, (byte) request).put(5, (byte) start).put(6, (byte) count));
+    }
+
+    /** Routes a synthetic event exclusively to clients of this virtual display. */
+    private void sendEvent(ByteBuffer q) throws ProtocolError {
+        size(q, 44);
+        int propagate = Byte.toUnsignedInt(q.get(1));
+        check(propagate <= 1, 2, propagate);
+        int mask = q.getInt(8);
+        check((mask & ~0x1ffffff) == 0, 2, mask);
+        var source = q.slice(12, 32).order(q.order());
+        int type = Byte.toUnsignedInt(source.get(0)), detail = Byte.toUnsignedInt(source.get(1));
+        check(type >= 2 && type <= 34, 2, type);
+        check(type != 33 || detail == 8 || detail == 16 || detail == 32, 2, detail);
+        int destination = q.getInt(4);
+        Window target;
+        Window stop = null;
+        if (destination == 0) target = underPointer();
+        else if (destination == 1) {
+            if (state.focus == 0) return;
+            stop = state.focus == 1 ? root : window(state.focus);
+            target = underPointer();
+            if (!descendsFrom(target, stop)) target = stop;
+        } else target = window(destination);
+        Fields translate = e -> CoreEvents.translate(source, e);
+        if (mask == 0) {
+            send(target.owner, type | 128, detail, translate);
+            return;
+        }
+        for (Window w = target; w != null; w = w.parent) {
+            boolean sent = false;
+            for (int slot = 1; slot < w.masks.length; slot++) {
+                if ((w.masks[slot] & mask) == 0) continue;
+                send(slot, type | 128, detail, translate);
+                sent = true;
+            }
+            if (sent || propagate == 0 || w == stop) break;
+            mask &= ~w.doNotPropagate;
+            if (mask == 0) break;
+        }
+    }
+
+    /** Tests whether a window is the specified ancestor or lies below it. */
+    static boolean descendsFrom(Window child, Window ancestor) {
+        for (Window w = child; w != null; w = w.parent) if (w == ancestor) return true;
+        return false;
     }
 
     /** Decodes a length-delimited X STRING within the current request. */
@@ -747,6 +1165,26 @@ final class VirtualDesktop {
         return ByteBuffer.wrap(Arrays.copyOf(b.array(), size))
                 .order(b.order())
                 .putInt(4, (size - 32) / 4);
+    }
+
+    /** Matches X font wildcards against a bounded built-in font name. */
+    private static boolean fontMatches(String pattern, String name) {
+        int p = 0, n = 0, star = -1, retry = 0;
+        while (n < name.length()) {
+            if (p < pattern.length()
+                    && (pattern.charAt(p) == '?' || pattern.charAt(p) == name.charAt(n))) {
+                p++;
+                n++;
+            } else if (p < pattern.length() && pattern.charAt(p) == '*') {
+                star = p++;
+                retry = n;
+            } else if (star >= 0) {
+                p = star + 1;
+                n = ++retry;
+            } else return false;
+        }
+        while (p < pattern.length() && pattern.charAt(p) == '*') p++;
+        return p == pattern.length();
     }
 
     /** Encodes fixed metrics, optionally followed by the font listing name. */
@@ -771,52 +1209,150 @@ final class VirtualDesktop {
         return r.array();
     }
 
-    /** Transfers bounded bitmap or true-color scanlines between an X client and a drawable. */
+    /** Copies RGB pixels or a selected bit plane, with overlap and drawable clipping. */
+    private void copyDrawable(int slot, int opcode, ByteBuffer q) throws ProtocolError {
+        boolean plane = opcode == 63;
+        size(q, plane ? 32 : 28);
+        int srcId = q.getInt(4), dstId = q.getInt(8);
+        var source = surface(srcId);
+        var destination = surface(dstId);
+        var gc = drawingContext(q.getInt(12), dstId);
+        int sourceDepth = depth(srcId), bit = plane ? q.getInt(28) : 0;
+        if (plane)
+            check(Integer.bitCount(bit) == 1 && (bit & ((1 << sourceDepth) - 1)) != 0, 2, bit);
+        else check(sourceDepth == gc.depth, 8, 0);
+        int sx = q.getShort(16), sy = q.getShort(18), dx = q.getShort(20), dy = q.getShort(22);
+        int width = u16(q, 24), height = u16(q, 26);
+        var wanted =
+                new Rectangle(dx, dy, width, height)
+                        .intersection(
+                                new Rectangle(
+                                        0, 0, destination.getWidth(), destination.getHeight()));
+        var available = new Rectangle(dx - sx, dy - sy, source.getWidth(), source.getHeight());
+        var copied = wanted.intersection(available);
+        if (!copied.isEmpty()) {
+            int[] pixels =
+                    source.getRGB(
+                            copied.x + sx - dx,
+                            copied.y + sy - dy,
+                            copied.width,
+                            copied.height,
+                            null,
+                            0,
+                            copied.width);
+            for (int y = 0; y < copied.height; y++)
+                for (int x = 0; x < copied.width; x++) {
+                    int px = copied.x + x, py = copied.y + y;
+                    if (!gc.includes(px, py)) continue;
+                    int value = pixels[y * copied.width + x];
+                    if (plane) value = (value & bit) == 0 ? gc.background : gc.foreground;
+                    destination.setRGB(px, py, gc.pixel(value, destination.getRGB(px, py)));
+                }
+            changed(windows.get(dstId));
+        }
+        if (!gc.graphicsExposures) return;
+        var missing = new java.awt.geom.Area(wanted);
+        missing.subtract(new java.awt.geom.Area(available));
+        if (gc.clip != null) {
+            var clip =
+                    java.awt.geom.AffineTransform.getTranslateInstance(gc.clipX, gc.clipY)
+                            .createTransformedShape(gc.clip);
+            missing.intersect(new java.awt.geom.Area(clip));
+        }
+        if (missing.isEmpty()) {
+            send(slot, 14, 0, e -> e.putInt(4, dstId).put(10, (byte) opcode));
+        } else {
+            // The pilot returns the bounding rectangle of the missing visible region.
+            var bounds = missing.getBounds();
+            send(
+                    slot,
+                    13,
+                    0,
+                    e ->
+                            e.putInt(4, dstId)
+                                    .putShort(8, (short) bounds.x)
+                                    .putShort(10, (short) bounds.y)
+                                    .putShort(12, (short) bounds.width)
+                                    .putShort(14, (short) bounds.height)
+                                    .put(20, (byte) opcode));
+        }
+    }
+
+    /** Transfers bounded bitmap, planar or packed images using the advertised image byte order. */
     byte[] imageTransfer(ByteBuffer q, ByteBuffer b, boolean put, int id) throws ProtocolError {
+        check(q.capacity() >= (put ? 24 : 20), 16, 0);
         BufferedImage im = surface(id);
-        int w = u16(q, 12), h = u16(q, 14);
+        int width = u16(q, 12), height = u16(q, 14), depth = depth(id);
         int x = q.getShort(put ? 16 : 8), y = q.getShort(put ? 18 : 10);
         int format = Byte.toUnsignedInt(q.get(1));
-        int depth = windows.containsKey(id) ? 24 : state.resources.get(id).depth();
+        check(format == 1 || format == 2 || (put && format == 0), 2, format);
         int sourceDepth = put ? Byte.toUnsignedInt(q.get(21)) : depth;
-        boolean bitmap = sourceDepth == 1;
         int pad = put ? Byte.toUnsignedInt(q.get(20)) : 0;
-        check(format == 2 || (put && (format == 0 || (format == 1 && bitmap))), 2, format);
-        check(format == 0 ? bitmap : sourceDepth == depth, 8, id);
+        check(format == 0 ? sourceDepth == 1 : sourceDepth == depth, 8, 0);
         check(pad < 32 && (format != 2 || pad == 0), 2, pad);
-        int stride = bitmap ? ((w + pad + 31) / 32) * 4 : 4 * w;
-        long bytes = (long) stride * h;
-        check(bytes <= 65536 - (put ? 24 : 32), 11, 0);
-        check((long) w * h <= 131072, 11, 0);
+        int planes = (1 << depth) - 1;
+        int selected = put ? planes : q.getInt(16) & planes;
+        boolean bitmap = format != 2 || depth == 1;
+        int stride = bitmap ? ((width + pad + 31) / 32) * 4 : 4 * width;
+        long bytesPerPlane = (long) stride * height;
+        long bytes = bytesPerPlane * (format == 1 ? Integer.bitCount(selected) : 1);
+        check(
+                bytes
+                        <= (put
+                                ? de.neitzel.weirdx.core.DisplayProtocol.FRAME_BYTES - 24
+                                : REPLY_BYTES - 32),
+                11,
+                0);
+        check((long) width * height <= 131072, 11, 0);
         size(q, put ? 24 + (int) bytes : 20);
-        var gc = put ? gc(q.getInt(8)) : null;
-        if (!put)
-            check(x >= 0 && y >= 0 && x + w <= im.getWidth() && y + h <= im.getHeight(), 8, id);
+        var gc = put ? drawingContext(q.getInt(8), id) : null;
+        if (!put) {
+            var window = windows.get(id);
+            check(
+                    (window == null || window.viewable())
+                            && x >= 0
+                            && y >= 0
+                            && x + width <= im.getWidth()
+                            && y + height <= im.getHeight(),
+                    8,
+                    0);
+        }
         byte[] data = put ? q.array() : new byte[(int) bytes];
         var pixels = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        for (int row = 0; row < h; row++)
-            for (int col = 0; col < w; col++) {
+        int planeBytes = format == 1 && selected != 0 ? (int) bytesPerPlane : 0;
+        for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++) {
+                int targetX = x + col, targetY = y + row;
+                if (put
+                        && (targetX < 0
+                                || targetY < 0
+                                || targetX >= im.getWidth()
+                                || targetY >= im.getHeight()
+                                || !gc.includes(targetX, targetY))) continue;
+                int bit = 1 << ((col + pad) & 7);
+                int offset = row * stride + (bitmap ? (col + pad) / 8 : col * 4);
                 if (put) {
-                    if (x + col < 0
-                            || y + row < 0
-                            || x + col >= im.getWidth()
-                            || y + row >= im.getHeight()) continue;
-                    if (gc.clip != null
-                            && !gc.clip.contains(
-                                    x + col - gc.clipX + 0.5, y + row - gc.clipY + 0.5)) continue;
                     int color;
-                    if (bitmap) {
-                        int bit =
-                                (data[24 + row * stride + (col + pad) / 8] >>> ((col + pad) & 7))
-                                        & 1;
-                        color = format == 0 ? (bit == 1 ? gc.foreground : gc.background) : bit;
-                    } else color = pixels.getInt(24 + row * stride + col * 4);
-                    if (gc.function == 6) color ^= im.getRGB(x + col, y + row);
-                    im.setRGB(x + col, y + row, depth == 1 ? color & 1 : color);
+                    if (format == 1) {
+                        color = 0;
+                        for (int i = depth - 1, pos = 24 + offset; i >= 0; i--, pos += planeBytes)
+                            if ((data[pos] & bit) != 0) color |= 1 << i;
+                    } else if (bitmap) {
+                        boolean set = (data[24 + offset] & bit) != 0;
+                        color = format == 0 ? (set ? gc.foreground : gc.background) : (set ? 1 : 0);
+                    } else color = pixels.getInt(24 + offset);
+                    im.setRGB(targetX, targetY, gc.pixel(color, im.getRGB(targetX, targetY)));
                 } else {
-                    int color = im.getRGB(x + col, y + row) & q.getInt(16) & 0xffffff;
-                    if (bitmap) data[row * stride + col / 8] |= (byte) ((color & 1) << (col & 7));
-                    else pixels.putInt(row * stride + col * 4, color);
+                    int color = im.getRGB(targetX, targetY) & selected;
+                    if (format == 1) {
+                        for (int i = depth - 1, pos = offset; i >= 0; i--) {
+                            if ((selected & (1 << i)) == 0) continue;
+                            if ((color & (1 << i)) != 0) data[pos] |= (byte) bit;
+                            pos += planeBytes;
+                        }
+                    } else if (bitmap) {
+                        if ((color & 1) != 0) data[offset] |= (byte) bit;
+                    } else pixels.putInt(offset, color);
                 }
             }
         if (put) {
@@ -861,7 +1397,7 @@ final class VirtualDesktop {
                         type,
                         detail,
                         e -> {
-                            e.putInt(4, (int) System.currentTimeMillis())
+                            e.putInt(4, time())
                                     .putInt(8, ROOT)
                                     .putInt(12, id)
                                     .putInt(16, sub)
@@ -876,7 +1412,21 @@ final class VirtualDesktop {
                 sent = true;
             }
             if (sent || !propagate) break;
+            mask &= ~w.doNotPropagate;
+            if (mask == 0) break;
         }
+    }
+
+    /** Applies the virtual button map to input from the local FX scene. */
+    synchronized void nativePointer(int x, int y, int type, int physicalButton) {
+        int button = devices.button(physicalButton);
+        if (button != 0 || type == 6) pointer(x, y, type, button);
+    }
+
+    /** Converts a scroll gesture to a virtual button click. */
+    synchronized void scroll(int x, int y, boolean up) {
+        nativePointer(x, y, 4, up ? 4 : 5);
+        nativePointer(x, y, 5, up ? 4 : 5);
     }
 
     /** Routes virtual pointer motion or a button transition and updates the state mask. */
@@ -889,7 +1439,7 @@ final class VirtualDesktop {
             input(target, 16, 7, 3, false);
             lastWindow = target.id;
         }
-        int bit = button > 0 ? 1 << (7 + button) : 0;
+        int bit = button >= 1 && button <= 5 ? 1 << (7 + button) : 0;
         if (type == 6) {
             int motion = 64 | ((modifiers & 0x1f00) != 0 ? 8192 : 0) | (modifiers & 0x1f00);
             input(target, motion, 6, 0, true);
@@ -920,15 +1470,8 @@ final class VirtualDesktop {
             Integer id = pressed.remove(code);
             target = id == null ? null : windows.get(id);
         }
-        int bit =
-                switch (code) {
-                    case 50, 62 -> 1;
-                    case 37, 105 -> 4;
-                    case 64, 108 -> 8;
-                    default -> 0;
-                };
         input(target, down ? 1 : 2, down ? 2 : 3, code, true);
-        modifiers = down ? modifiers | bit : modifiers & ~bit;
+        modifiers = (modifiers & 0x1f00) | devices.modifiers(pressed.keySet());
     }
 
     /** Releases held input in reverse acquisition order when native focus is lost. */
@@ -955,7 +1498,7 @@ final class VirtualDesktop {
                                     e.putInt(4, w.id)
                                             .putInt(8, protocols)
                                             .putInt(12, delete)
-                                            .putInt(16, (int) System.currentTimeMillis()));
+                                            .putInt(16, time()));
                 } else if (streams.containsKey(w.owner)) streams.get(w.owner).overflow = true;
             }
     }
@@ -1000,7 +1543,7 @@ final class VirtualDesktop {
             }
             g.clipRect(0, 0, w.width(), w.height());
             g.drawImage(w.pixels, 0, 0, null);
-            for (Window child : w.children) if (child.mapped) compose(child, g);
+            for (Window child : w.children) if (child.mapped && !child.inputOnly) compose(child, g);
         } finally {
             g.dispose();
         }

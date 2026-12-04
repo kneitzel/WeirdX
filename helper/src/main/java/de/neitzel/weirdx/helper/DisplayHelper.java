@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
 
-/** Private pipe dispatcher and JavaFX presentation entry point. Each process owns a single display. */
+/**
+ * Private pipe dispatcher and JavaFX presentation entry point. Each process owns a single display.
+ */
 public final class DisplayHelper {
     /** Runs only as a child process. */
     private DisplayHelper() {}
@@ -73,15 +75,19 @@ public final class DisplayHelper {
                                     case REQUEST -> {
                                         var client = clients[slot];
                                         if (client == null) throw new IOException("Unknown client");
-                                        yield display.reply(
-                                                slot,
-                                                ByteBuffer.wrap(frame).order(client.order),
-                                                ++client.sequence);
+                                        display.desktop.beginRequest(slot, ++client.sequence);
+                                        byte[] reply =
+                                                display.reply(
+                                                        slot,
+                                                        ByteBuffer.wrap(frame).order(client.order),
+                                                        client.sequence);
+                                        yield display.desktop.eventsAndReply(slot, reply);
                                     }
                                     case EVENTS -> {
                                         if (length != 0 || clients[slot] == null)
                                             throw new IOException("Invalid event poll");
-                                        yield display.desktop.events(slot, clients[slot].sequence);
+                                        yield display.desktop.eventsAndReply(
+                                                slot, VirtualDesktop.EMPTY);
                                     }
                                     case CLOSE -> {
                                         if (length != 0) throw new IOException("Invalid close");
@@ -116,33 +122,56 @@ public final class DisplayHelper {
     private static final class Client {
         final ByteOrder order;
         int sequence;
-        Client(ByteOrder order) { this.order = order; }
+
+        Client(ByteOrder order) {
+            this.order = order;
+        }
     }
 
-    /** Encodes the X11 setup success, one TrueColor visual and a 24-bit root.
+    /**
+     * Encodes the X11 setup success, one TrueColor visual and a 24-bit root.
+     *
      * @param order requested byte order
      * @param vendor anonymous per-process identifier visible through Xlib
      * @return complete padded setup success
      */
-    private static byte[] screen(ByteOrder order, byte[] vendor, int slot, VirtualDesktop.Window root) {
+    private static byte[] screen(
+            ByteOrder order, byte[] vendor, int slot, VirtualDesktop.Window root) {
         int vendorSize = (vendor.length + 3) & ~3;
         var b = ByteBuffer.allocate(8 + 32 + vendorSize + 16 + 40 + 8 + 24 + 8).order(order);
-        b.put((byte) 1).put((byte) 0).putShort((short) 11).putShort((short) 0)
-                .putShort((short) ((b.capacity()-8)/4));
+        b.put((byte) 1)
+                .put((byte) 0)
+                .putShort((short) 11)
+                .putShort((short) 0)
+                .putShort((short) ((b.capacity() - 8) / 4));
         b.putInt(1).putInt(slot << 21).putInt(0x1fffff).putInt(0);
         b.putShort((short) vendor.length).putShort((short) REQUEST_UNITS);
-        b.put(new byte[]{1,2,0,0,32,32,8,(byte)255,0,0,0,0});
+        b.put(new byte[] {1, 2, 0, 0, 32, 32, 8, (byte) 255, 0, 0, 0, 0});
         b.put(vendor).position(40 + vendorSize);
-        b.put(new byte[]{1,1,32,0,0,0,0,0,24,32,32,0,0,0,0,0});
-        b.putInt(DisplayState.ROOT).putInt(2).putInt(0xffffff).putInt(0).putInt(0);
-        b.putShort((short) root.width()).putShort((short) root.height())
-                .putShort((short) (root.width()*254/960)).putShort((short) (root.height()*254/960));
-        b.putShort((short) 1).putShort((short) 1).putInt(3).put(new byte[]{0,0,24,2});
+        b.put(new byte[] {1, 1, 32, 0, 0, 0, 0, 0, 24, 32, 32, 0, 0, 0, 0, 0});
+        b.putInt(DisplayState.ROOT)
+                .putInt(TrueColor.DEFAULT_MAP)
+                .putInt(0xffffff)
+                .putInt(0)
+                .putInt(0);
+        b.putShort((short) root.width())
+                .putShort((short) root.height())
+                .putShort((short) (root.width() * 254 / 960))
+                .putShort((short) (root.height() * 254 / 960));
+        b.putShort((short) 1)
+                .putShort((short) 1)
+                .putInt(TrueColor.VISUAL)
+                .put(new byte[] {0, 0, 24, 2});
         b.put((byte) 24).put((byte) 0).putShort((short) 1).putInt(0);
-        b.putInt(3).put((byte) 4).put((byte) 8).putShort((short) 256)
-                .putInt(0xff0000).putInt(0xff00).putInt(0xff).putInt(0);
-        b.put(new byte[]{1,0,0,0,0,0,0,0});
+        b.putInt(TrueColor.VISUAL)
+                .put((byte) 4)
+                .put((byte) 8)
+                .putShort((short) 256)
+                .putInt(0xff0000)
+                .putInt(0xff00)
+                .putInt(0xff)
+                .putInt(0);
+        b.put(new byte[] {1, 0, 0, 0, 0, 0, 0, 0});
         return b.array();
     }
-
 }

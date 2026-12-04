@@ -24,7 +24,9 @@ and exactly that many payload bytes. Open carries a translated X setup.
 Request carries one complete X request in the client's wire order. Close and poll have no payload. The reply is a signed four-byte length and its bytes. Zero means
 no X response, minus one rejects the operation. Parent EOF ends the helper.
 A poll returns complete 32-byte X events for one slot. The adapter serializes
-requests and polls within each channel to preserve sequence order.
+requests and polls within each channel to preserve sequence order. A request
+can also return queued events ahead of its X reply or error. Event sequences
+are set when the destination's event is queued.
 
 | Pilot budget per display | Value |
 |---|---|
@@ -34,9 +36,9 @@ requests and polls within each channel to preserve sequence order.
 | Work per scheduler turn | One frame per client, FIFO lock at the adapter. One in-flight request and bounded reply per client. SSH reads and writes happen outside that lock. |
 | Pixmaps and GCs combined | 128 |
 | Pixmap storage | 4 MiB total, checked using 64-bit multiplication before allocation |
-| Window properties | 68 entries across the display, 4 KiB per entry. Formats 8/16/32, replace mode. |
+| Window properties | 68 entries across the display, 4 KiB per entry. Formats 8/16/32 and replace, prepend and append modes. |
 | Windows | 128 including root, 3 Mi pixels combined. Initial screen 640 × 480 logical pixels, resize range 32 × 32 to 1920 × 1080 subject to the pixel budget. |
-| Atoms, fonts and cursors | Up to 512 atom table entries, 128 combined font and cursor IDs. |
+| Atoms, fonts, cursors and colormaps | Up to 512 atom table entries, 128 combined font and cursor IDs, and 32 colormaps including the default map. |
 | Input queues | Up to 256 events per client. Overflow closes that channel. |
 | Startup, partial setup/request, stalled write or helper exchange | 5 seconds each. Waiting for the first byte of the next request can remain idle. |
 | Ordinary shutdown | Wait 2 seconds after closing the input pipe, then terminate and wait up to 3 seconds. |
@@ -61,8 +63,9 @@ virtual root and, when there is a single mapped top-level window, adjusts
 that window by the same delta. A stage close delivers WM_DELETE_WINDOW to
 clients supporting it or revokes the owning channel. Keyboard and mouse
 events originate in the stage. Focus loss releases held input. XWarpPointer
-updates virtual coordinates. The pilot uses a US core keymap and one fixed
-font. See [request coverage](docs/core.md).
+updates virtual coordinates. The helper starts with a virtual US keymap and
+fixed-width font aliases. The core wire suite runs in both byte orders and
+can compare the helper with X.Org Xvfb. See [core coverage and test commands](docs/core.md).
 
 The core uses java.base. The helper adds java.desktop for offscreen drawing
 and the packaged JavaFX graphics modules for presentation. The native SSH/UI

@@ -1,7 +1,8 @@
 WeirdX 1.0.32 was written by JCraft and the contributors listed in
 docs/debian-copyright. See COPYING (GPL-2.0-or-later). The core and helper
 are maintained under the same license. CoreTables.java adapts atom names
-and US keysyms from JCraft Atom.java and Keymap_101.java.
+and US keysyms from JCraft Atom.java and Keymap_101.java. The helper
+resource rgb.txt transcribes the color table in JCraft Colormap.java.
 
 No upstream source file was edited. The helper image also uses OpenJFX
 base and graphics (GPL v2 with the Classpath Exception) and a Java runtime.

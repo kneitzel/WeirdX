@@ -8,6 +8,7 @@ import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
 import javafx.stage.Stage;
 
@@ -51,9 +52,11 @@ final class FxScreen {
                         startupFailed();
                     }
                 };
-        CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS).execute(() -> {
-            if (!running) startupFailed();
-        });
+        CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS)
+                .execute(
+                        () -> {
+                            if (!running) startupFailed();
+                        });
         Thread.ofPlatform()
                 .daemon()
                 .name("X screen startup")
@@ -83,6 +86,15 @@ final class FxScreen {
         scene.widthProperty().addListener((o, old, v) -> width = v.intValue());
         scene.heightProperty().addListener((o, old, v) -> height = v.intValue());
         scene.addEventHandler(MouseEvent.ANY, this::mouse);
+        scene.addEventHandler(
+                ScrollEvent.SCROLL,
+                event -> {
+                    if (event.getDeltaY() != 0)
+                        desktop.scroll(
+                                (int) event.getSceneX(),
+                                (int) event.getSceneY(),
+                                event.getDeltaY() > 0);
+                });
         scene.addEventHandler(KeyEvent.KEY_PRESSED, e -> desktop.key(keycode(e.getCode()), true));
         scene.addEventHandler(KeyEvent.KEY_RELEASED, e -> desktop.key(keycode(e.getCode()), false));
         stage.focusedProperty()
@@ -103,7 +115,7 @@ final class FxScreen {
         int x = (int) event.getSceneX(), y = (int) event.getSceneY();
         var type = event.getEventType();
         if (type == MouseEvent.MOUSE_MOVED || type == MouseEvent.MOUSE_DRAGGED) {
-            desktop.pointer(x, y, 6, 0);
+            desktop.nativePointer(x, y, 6, 0);
             return;
         }
         int button =
@@ -114,7 +126,7 @@ final class FxScreen {
                     default -> 0;
                 };
         if (button != 0 && (type == MouseEvent.MOUSE_PRESSED || type == MouseEvent.MOUSE_RELEASED))
-            desktop.pointer(x, y, type == MouseEvent.MOUSE_PRESSED ? 4 : 5, button);
+            desktop.nativePointer(x, y, type == MouseEvent.MOUSE_PRESSED ? 4 : 5, button);
     }
 
     /**
