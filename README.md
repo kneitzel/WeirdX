@@ -3,21 +3,24 @@
 This fork for SSHAutoConnect is based on version 1.0.32 of the original project.
 [JCraft WeirdX](https://www.jcraft.com/weirdx/)
 
-Development continues on `2.0.0-SNAPSHOT`, where the Java API, launcher and
-configuration may change incompatibly with 1.x. The helper serves authenticated
+Version `2.0.0` changes the Java API, launcher and configuration from 1.x.
+The helper serves authenticated
 X11 clients over private pipes and presents a virtual screen or separate native
 JavaFX windows. Build from the repository root with JDK 25.0.5.1 and
 `./mvnw clean verify`. No local display is required.
 
-## Maven snapshots
+## Maven publishing
 
-GitHub Actions verifies pull requests and publishes the parent POM, core,
-helper and standalone server JARs from `main` after the reactor passes.
-The parent snapshot includes
-a ZIP archive with the `sources` classifier containing the exact source commit,
-including build scripts and notices. The publishing step reads the
-`GITEA_MAVEN_TOKEN` repository secret.
-[Gitea Maven package registry](https://gitea.neitzel.de/konrad/-/packages?type=maven)
+GitHub Actions verifies pull requests and publishes snapshot versions from
+`main`. For a release, merge the POM versions and push an annotated tag such as
+`v2.0.0` for that commit. CI publishes the parent POM, core, helper and
+standalone server JARs and attaches the native standalone images for macOS
+ARM64, Linux x64 and Windows x64 to the GitHub release. The release includes a
+ZIP of the exact source commit with build scripts and notices. The same source
+archive is available from Maven through the parent artifact's `sources`
+classifier. Run the workflow manually to build preview images before tagging.
+Maven publishing uses the `GITEA_MAVEN_TOKEN` repository secret.
+[Gitea Maven package registry](https://gitea.neitzel.de/konrad/-/packages?type=maven) · [Tagged release workflow](.github/workflows/release.yml)
 
 ## Standalone X11 server
 

@@ -1,0 +1,194 @@
+name: Tagged release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag and version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag, main ancestry and Maven version
+        if: github.event_name == 'push'
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Use a release tag in the form vMAJOR.MINOR.PATCH.'
+            exit 1
+          fi
+          if [[ "$(git cat-file -t "$GITHUB_REF")" != tag ]] || ! git merge-base --is-ancestor HEAD origin/main; then
+            echo '::error::The release must be an annotated tag on a commit in main.'
+            exit 1
+          fi
+          python3 - "${GITHUB_REF_NAME#v}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          version = sys.argv[1]
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          pending = [(Path("pom.xml"), None)]
+          while pending:
+              path, inherited_version = pending.pop()
+              pom = ET.parse(path)
+              current = pom.findtext("m:version", namespaces=ns) or inherited_version
+              if current != version:
+                  sys.exit(f"{path} has version {current}, expected {version} from the tag")
+              for module in pom.findall("m:modules/m:module", ns):
+                  pending.append((path.parent / module.text / "pom.xml", current))
+          PY
+
+  binaries:
+    name: Build SSHAutoConnect-WeirdX on ${{ matrix.platform }}
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCHIVE_REF: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+            archive: zip
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            archive: tar.gz
+          - runner: windows-2025
+            platform: windows-x64
+            archive: zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          java-package: jdk+jmods
+          overwrite-settings: false
+
+      - name: Build the Unix app image
+        if: runner.os != 'Windows'
+        run: ./mvnw -B -ntp -pl sshautoconnect-weirdx -am clean package -DskipTests
+
+      - name: Build the Windows app image
+        if: runner.os == 'Windows'
+        run: .\mvnw.cmd -B -ntp -pl sshautoconnect-weirdx -am clean package -DskipTests
+
+      - name: Archive the macOS app image
+        if: runner.os == 'macOS'
+        run: |
+          test -x sshautoconnect-weirdx/target/app/SSHAutoConnect-WeirdX.app/Contents/MacOS/SSHAutoConnect-WeirdX
+          ditto -c -k --keepParent sshautoconnect-weirdx/target/app/SSHAutoConnect-WeirdX.app "SSHAutoConnect-WeirdX-$ARCHIVE_REF-macos-arm64.zip"
+
+      - name: Archive the Linux app image
+        if: runner.os == 'Linux'
+        run: |
+          test -x sshautoconnect-weirdx/target/app/SSHAutoConnect-WeirdX/bin/SSHAutoConnect-WeirdX
+          tar -czf "SSHAutoConnect-WeirdX-$ARCHIVE_REF-linux-x64.tar.gz" -C sshautoconnect-weirdx/target/app SSHAutoConnect-WeirdX
+
+      - name: Archive the Windows app image
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path 'sshautoconnect-weirdx/target/app/SSHAutoConnect-WeirdX/SSHAutoConnect-WeirdX.exe' -PathType Leaf)) {
+              throw 'SSHAutoConnect-WeirdX.exe is missing from the app image.'
+          }
+          tar.exe -a -cf "SSHAutoConnect-WeirdX-$env:ARCHIVE_REF-windows-x64.zip" -C sshautoconnect-weirdx/target/app SSHAutoConnect-WeirdX
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-${{ matrix.platform }}
+          path: SSHAutoConnect-WeirdX-${{ env.ARCHIVE_REF }}-${{ matrix.platform }}.${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  deploy:
+    name: Verify the reactor and deploy the Maven release to Gitea
+    needs: binaries
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          java-package: jdk+jmods
+          overwrite-settings: false
+
+      - name: Test and deploy the tagged version
+        env:
+          GITEA_MAVEN_TOKEN: ${{ secrets.GITEA_MAVEN_TOKEN }}
+        run: |
+          if [[ -z "$GITEA_MAVEN_TOKEN" ]]; then
+            echo '::error::Set the GITEA_MAVEN_TOKEN Actions secret to publish Maven releases.'
+            exit 1
+          fi
+          ./mvnw -B -ntp -Ppublish-sources --settings .github/maven-settings.xml \
+            clean deploy -DdeployAtEnd=true -Dmaven.deploy.skip=snapshots
+
+  release:
+    name: Publish the GitHub release and attach app images
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: native-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish the tagged release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            "SSHAutoConnect-WeirdX-$GITHUB_REF_NAME-macos-arm64.zip"
+            "SSHAutoConnect-WeirdX-$GITHUB_REF_NAME-linux-x64.tar.gz"
+            "SSHAutoConnect-WeirdX-$GITHUB_REF_NAME-windows-x64.zip"
+          )
+          source_archive="WeirdX-$GITHUB_REF_NAME-sources.zip"
+          git archive --format=zip --prefix="weirdx-${GITHUB_REF_NAME#v}/" --output="$source_archive" HEAD
+          assets+=("$source_archive")
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft') && [[ "$draft" == true ]]; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
