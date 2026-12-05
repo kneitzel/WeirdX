@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('preview-{0}', github.run_id) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -17,6 +17,9 @@ jobs:
     name: Validate release tag and version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      tag_object: ${{ steps.tag.outputs.tag_object }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,6 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Check tag, main ancestry and Maven version
+        id: tag
         if: github.event_name == 'push'
         run: |
           if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -51,6 +55,10 @@ jobs:
               for module in pom.findall("m:modules/m:module", ns):
                   pending.append((path.parent / module.text / "pom.xml", current))
           PY
+          record=$(bash .github/scripts/release.sh record-tag)
+          read -r tag_object commit <<< "$record"
+          echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   binaries:
     name: Build SSHAutoConnect-WeirdX on ${{ matrix.platform }}
@@ -123,7 +131,7 @@ jobs:
 
   deploy:
     name: Verify the reactor and deploy the Maven release to Gitea
-    needs: binaries
+    needs: [validate, binaries]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -140,7 +148,18 @@ jobs:
           overwrite-settings: false
           cache: maven
 
+      - name: Check whether this tag still needs a Maven deployment
+        id: maven-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.validate.outputs.tag_object }}
+          TAG_COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          needed=$(bash .github/scripts/release.sh maven-deploy-needed "$TAG_OBJECT" "$TAG_COMMIT")
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
       - name: Test and deploy the tagged version
+        if: steps.maven-release.outputs.needed == 'true'
         env:
           GITEA_MAVEN_TOKEN: ${{ secrets.GITEA_MAVEN_TOKEN }}
         run: |
@@ -153,7 +172,7 @@ jobs:
 
   release:
     name: Publish the GitHub release and attach app images
-    needs: deploy
+    needs: [validate, deploy]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -173,6 +192,8 @@ jobs:
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.validate.outputs.tag_object }}
+          TAG_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
           assets=(
             "SSHAutoConnect-WeirdX-$GITHUB_REF_NAME-macos-arm64.zip"
@@ -184,15 +205,4 @@ jobs:
           git -C "$GITHUB_WORKSPACE" archive --format=zip --prefix="$source_prefix" HEAD > "$source_archive"
           unzip -p "$source_archive" "${source_prefix}pom.xml" >/dev/null
           assets+=("$source_archive")
-          for asset in "${assets[@]}"; do
-            test -s "$asset"
-          done
-          sha256sum "${assets[@]}" > SHA256SUMS.txt
-          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft') && [[ "$draft" == true ]]; then
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
-              --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
-          else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
-              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          fi
+          bash ../.github/scripts/release.sh publish "$TAG_OBJECT" "$TAG_COMMIT" "${assets[@]}"
