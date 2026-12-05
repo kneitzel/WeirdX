@@ -6,6 +6,7 @@
   <artifactId>sshautoconnect-weirdx</artifactId>
   <dependencies>
     <dependency><groupId>de.neitzel.weirdx</groupId><artifactId>weirdx-helper</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build><plugins>
     <plugin>
