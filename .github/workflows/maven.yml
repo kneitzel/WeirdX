@@ -42,10 +42,6 @@ jobs:
             echo '::notice::Release versions are published by the tag workflow. Running verification only.'
             exit 0
           fi
-          if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           if [[ "$GITHUB_SHA" == "$main_sha" ]]; then
             echo 'publish=true' >> "$GITHUB_OUTPUT"
