@@ -54,8 +54,11 @@ final class FxKeyboard {
         }
 
         /** Whether to defer this modifier's initial press. */
-        boolean deferred(boolean apple) {
-            return key == KeyCode.SHIFT || (apple && key == KeyCode.ALT);
+        boolean modifier() {
+            return switch (key) {
+                case SHIFT, ALT, ALT_GRAPH, CONTROL, COMMAND, WINDOWS, META -> true;
+                default -> false;
+            };
         }
     }
 
@@ -168,16 +171,19 @@ final class FxKeyboard {
         boolean typed = rule == null && textKey(key) && (modifiers & (CONTROL | META | ALT_GRAPH)) == 0
                 && ((modifiers & ALT) == 0 || configuration.apple());
         var press = new Press(key, rule, typed);
-        suppressTyped = !typed;
+        if (!press.modifier()) suppressTyped = !typed;
         if (rule != null || typed) {
             for (var pending : presses.values()) {
-                if (pending.deferred(configuration.apple())) pending.used = true;
+                if (pending.modifier()) pending.used = true;
             }
         }
         if (rule != null) {
             if (rule.text() != null) emit(rule.text());
-            else chord(press, rule.chord());
-        } else if (!typed && !press.deferred(configuration.apple())) {
+            else {
+                releaseSourceModifiers();
+                chord(press, rule.chord());
+            }
+        } else if (!typed && !press.modifier()) {
             flushModifiers();
             hold(press, keycode(key));
         }
@@ -187,8 +193,10 @@ final class FxKeyboard {
     /** Delivers deferred modifiers for a real key chord or modifier-assisted pointer action. */
     private void flushModifiers() {
         for (var pending : presses.values()) {
-            if (pending.deferred(configuration.apple()) && pending.held.isEmpty())
+            if (pending.modifier() && pending.held.isEmpty()) {
                 hold(pending, keycode(pending.key));
+                pending.used = true;
+            }
         }
     }
 
@@ -258,8 +266,12 @@ final class FxKeyboard {
     void release(KeyCode key) {
         var press = presses.remove(key);
         if (press == null) return;
-        if (press.deferred(configuration.apple()) && press.held.isEmpty() && !press.used)
-            hold(press, keycode(key));
+        if (press.modifier() && press.held.isEmpty() && !press.used) hold(press, keycode(key));
+        releaseHeld(press);
+    }
+
+    /** Relinquishes only the target transitions acquired by this native press. */
+    private void releaseHeld(Press press) {
         for (int code : press.held.reversed()) {
             int owners = held.get(code);
             if (owners == 1) {
@@ -267,11 +279,23 @@ final class FxKeyboard {
                 target.key(code, false);
             } else held.put(code, owners - 1);
         }
+        press.held.clear();
+    }
+
+    /** Ends source modifier transitions before translating text or an explicit rule. */
+    private void releaseSourceModifiers() {
+        for (var press : presses.values()) {
+            if (press.modifier()) {
+                press.used = true;
+                releaseHeld(press);
+            }
+        }
     }
 
     /** Accepts a committed text report while ignoring duplicates from the other event source. */
     void commit(String value, boolean ime) {
-        if (value.isEmpty() || value.codePoints().anyMatch(Character::isISOControl)) return;
+        if (value.isEmpty() || KeyEvent.CHAR_UNDEFINED.equals(value)
+                || value.codePoints().anyMatch(Character::isISOControl)) return;
         if (suppressTyped) return;
         if (value.equals(previousText) && ime != previousIme) {
             previousText = null;
@@ -284,6 +308,7 @@ final class FxKeyboard {
 
     /** Emits text once and shows the local keymap failure to the typist. */
     private void emit(String value) {
+        releaseSourceModifiers();
         if (!text.apply(value)) unavailable.run();
     }
 

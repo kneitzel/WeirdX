@@ -75,6 +75,22 @@ class KeyboardInputTest {
         assertEquals(List.of("2:50:0", "2:11:1", "3:11:1", "3:50:1"), events(state.desktop));
     }
 
+    /** A text rule ends a previously sent source modifier before typing its replacement. */
+    @Test
+    void explicitTextRuleDoesNotLeakItsSourceControlModifier() throws Exception {
+        var rules = Map.of(new Chord(KeyCode.F, CONTROL), new Output("@", null));
+        var state = display(new KeyboardConfiguration(true, true, true, rules), false);
+        var keyboard = keyboard(state, false);
+        keyboard.press(controlPress(KeyCode.CONTROL));
+        keyboard.press(controlPress(KeyCode.C));
+        keyboard.release(KeyCode.C);
+        assertEquals(List.of("2:37:0", "2:54:4", "3:54:4"), events(state.desktop));
+        keyboard.press(controlPress(KeyCode.F));
+        keyboard.release(KeyCode.F);
+        keyboard.release(KeyCode.CONTROL);
+        assertEquals(List.of("3:37:4", "2:114:0", "2:24:128", "3:24:128", "3:114:128"), events(state.desktop));
+    }
+
     /** Exercises real Alt combinations, repeated input, dropped state and a dead-key commit. */
     @Test
     void shortcutFocusAndCommitFixtures() throws Exception {
@@ -135,6 +151,11 @@ class KeyboardInputTest {
     /** Creates a JavaFX virtual key event without opening a native window. */
     private static KeyEvent press(KeyCode key, boolean alt) {
         return new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", key, false, false, alt, false);
+    }
+
+    /** Creates a JavaFX press as reported while Control is held. */
+    private static KeyEvent controlPress(KeyCode key) {
+        return new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", key, false, true, false, false);
     }
 
     /** Creates an Apple source configuration without user rules. */
