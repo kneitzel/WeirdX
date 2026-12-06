@@ -48,7 +48,14 @@ public final class LocalDisplayServer {
     /** Whether the startup authorization grants restricted X11 permissions. */
     private final boolean restricted;
 
-    /** Creates the server and its display with no network listener. */
+    /**
+     * Creates the server and its display with no network listener.
+     * @param cookie local startup authorization
+     * @param restricted grants restricted permissions to the startup authorization
+     * @param visible enables local stage presentation
+     * @param rootless uses separate stages for managed windows
+     * @param keyboard immutable settings of this display's keyboard adapter
+     */
     private LocalDisplayServer(byte[] cookie, boolean restricted, boolean visible, boolean rootless,
             KeyboardConfiguration keyboard) {
         this.cookie = cookie;

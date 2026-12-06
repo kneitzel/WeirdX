@@ -24,7 +24,7 @@ public final class Main {
 
     /**
      * Reads startup options and runs the display until the process or its owner closes it.
-     * @param args socket, Xauthority file and optional display policy
+     * @param args socket, Xauthority file and optional keyboard and display policies
      * @throws IOException if the authority file or socket is unavailable
      */
     public static void main(String[] args) throws IOException {

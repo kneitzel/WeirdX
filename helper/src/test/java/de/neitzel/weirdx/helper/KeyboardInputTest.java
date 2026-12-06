@@ -23,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Exercises JavaFX keyboard fixtures against X11 event routing and the published keymap. */
 class KeyboardInputTest {
+    /** Creates the keyboard input fixture. */
+    KeyboardInputTest() { }
+
     /** ID of the mapped root child owned by the test client. */
     private static final int WINDOW = 1 << 21;
 
@@ -32,7 +35,11 @@ class KeyboardInputTest {
     /** Temporary keyboard startup files. */
     @TempDir Path temp;
 
-    /** Reads the advertised map and observes exactly one @ gesture including its active modifiers. */
+    /**
+     * Reads the advertised map and observes exactly one @ gesture including its active modifiers.
+     * @param rootless whether the fixture dispatches through a separate native-window route
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void optionLWithGermanMapUsesModeSwitchInBothDisplayModes(boolean rootless) throws Exception {
@@ -47,7 +54,10 @@ class KeyboardInputTest {
         assertEquals(List.of("2:114:0", "2:24:128", "3:24:128", "3:114:128"), events(state.desktop));
     }
 
-    /** Observes the different gesture for US and confirms a client-updated map is used immediately. */
+    /**
+     * Observes the different gesture for US and confirms a client-updated map is used immediately.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
     @Test
     void settingsAndClientChangesAreLocalToTheirDisplays() throws Exception {
         var one = display(configuration(false), false);
@@ -59,14 +69,22 @@ class KeyboardInputTest {
         assertEquals(List.of("2:50:0", "2:11:1", "3:11:1", "3:50:1"), events(two.desktop));
     }
 
-    /** Covers German characters, an unsupported US character and exact replacement chords. */
+    /**
+     * Covers German characters, an unsupported US character and exact replacement chords.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
     @Test
     void germanCharactersAndExplicitChords() throws Exception {
         var us = new VirtualInput(configuration(false));
         var de = new VirtualInput(configuration(true));
-        for (int character : "@€[]{}|\\~äöüßyz".codePoints().toArray()) {
+        for (int character = ' '; character <= '~'; character++) {
+            assertNotNull(us.character(character, Set.of()), Character.toString(character));
+            if (character != '`') assertNotNull(de.character(character, Set.of()), Character.toString(character));
+        }
+        for (int character : "äöüÄÖÜß€°²³µ§".codePoints().toArray()) {
             assertNotNull(de.character(character, Set.of()), Character.toString(character));
         }
+        assertNull(de.character('`', Set.of()));
         assertNull(us.character('ä', Set.of()));
         assertEquals(List.of(), us.character('@', Set.of(50)).modifiers());
         var rules = Map.of(new Chord(KeyCode.L, ALT), new Output(null, new Chord(KeyCode.DIGIT2, SHIFT)));
@@ -75,7 +93,50 @@ class KeyboardInputTest {
         assertEquals(List.of("2:50:0", "2:11:1", "3:11:1", "3:50:1"), events(state.desktop));
     }
 
-    /** A text rule ends a previously sent source modifier before typing its replacement. */
+    /**
+     * Matches AltGr shortcuts consistently with the application recorder, including Windows flags.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
+    @Test
+    void distinguishesSyntheticAndPhysicalControlInAltGrChords() throws Exception {
+        var rules = Map.of(new Chord(KeyCode.Q, ALT_GRAPH), new Output("@", null),
+                new Chord(KeyCode.Q, ALT_GRAPH | CONTROL), new Output("`", null));
+        var state = display(new KeyboardConfiguration(true, false, false, rules), false);
+        var keyboard = keyboard(state, false);
+        keyboard.press(altGrPress(KeyCode.ALT_GRAPH));
+        keyboard.press(altGrPress(KeyCode.Q));
+        keyboard.release(KeyCode.Q);
+        keyboard.release(KeyCode.ALT_GRAPH);
+        assertEquals(List.of("2:50:0", "2:11:1", "3:11:1", "3:50:1"), events(state.desktop));
+        keyboard.press(controlPress(KeyCode.CONTROL));
+        keyboard.press(altGrPress(KeyCode.ALT_GRAPH));
+        keyboard.press(altGrPress(KeyCode.Q));
+        keyboard.release(KeyCode.Q);
+        keyboard.release(KeyCode.ALT_GRAPH);
+        keyboard.release(KeyCode.CONTROL);
+        assertEquals(List.of("2:49:0", "3:49:0"), events(state.desktop));
+    }
+
+    /**
+     * Sends the genuine AltGr character through the target layout even when Windows reports Ctrl.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
+    @Test
+    void usesCommittedAltGrTextIndependentlyOfTheTargetLayout() throws Exception {
+        var state = display(new KeyboardConfiguration(true, false, false, Map.of()), false);
+        var keyboard = keyboard(state, false);
+        keyboard.press(altGrPress(KeyCode.ALT_GRAPH));
+        keyboard.press(altGrPress(KeyCode.Q));
+        keyboard.commit("@", false);
+        keyboard.release(KeyCode.Q);
+        keyboard.release(KeyCode.ALT_GRAPH);
+        assertEquals(List.of("2:50:0", "2:11:1", "3:11:1", "3:50:1"), events(state.desktop));
+    }
+
+    /**
+     * A text rule ends a previously sent source modifier before typing its replacement.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
     @Test
     void explicitTextRuleDoesNotLeakItsSourceControlModifier() throws Exception {
         var rules = Map.of(new Chord(KeyCode.F, CONTROL), new Output("@", null));
@@ -91,7 +152,10 @@ class KeyboardInputTest {
         assertEquals(List.of("3:37:4", "2:114:0", "2:24:128", "3:24:128", "3:114:128"), events(state.desktop));
     }
 
-    /** Exercises real Alt combinations, repeated input, dropped state and a dead-key commit. */
+    /**
+     * Exercises real Alt combinations, repeated input, dropped state and a dead-key commit.
+     * @throws Exception if the simulated client requests or event delivery fail
+     */
     @Test
     void shortcutFocusAndCommitFixtures() throws Exception {
         var state = display(configuration(true), false);
@@ -117,7 +181,10 @@ class KeyboardInputTest {
         assertEquals(List.of("2:117:0", "3:117:0"), events(state.desktop));
     }
 
-    /** Decodes a concrete startup file and acknowledges only a recognized configuration. */
+    /**
+     * Decodes a concrete startup file and acknowledges only a recognized configuration.
+     * @throws Exception if fixture files or their version-one payload cannot be processed
+     */
     @Test
     void acceptsVersionOneStartupFile() throws Exception {
         Path file = temp.resolve("keyboard-v1");
@@ -138,7 +205,10 @@ class KeyboardInputTest {
         assertFalse(Files.exists(temp.resolve("invalid.ready")));
     }
 
-    /** Sends Apple Option-L with duplicate native and IME text notifications in the fixture. */
+    /**
+     * Sends Apple Option-L with duplicate native and IME text notifications in the fixture.
+     * @param keyboard keyboard handler under test
+     */
     private static void optionL(FxKeyboard keyboard) {
         keyboard.press(press(KeyCode.ALT, true));
         keyboard.press(press(KeyCode.L, true));
@@ -148,22 +218,49 @@ class KeyboardInputTest {
         keyboard.release(KeyCode.ALT);
     }
 
-    /** Creates a JavaFX virtual key event without opening a native window. */
+    /**
+     * Creates a JavaFX virtual key event without opening a native window.
+     * @param key locally pressed virtual key
+     * @param alt whether Option is held
+     * @return synthetic JavaFX press event
+     */
     private static KeyEvent press(KeyCode key, boolean alt) {
         return new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", key, false, false, alt, false);
     }
 
-    /** Creates a JavaFX press as reported while Control is held. */
+    /**
+     * Creates a JavaFX press as reported while Control is held.
+     * @param key locally pressed virtual key
+     * @return synthetic JavaFX press with its Control flag set
+     */
     private static KeyEvent controlPress(KeyCode key) {
         return new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", key, false, true, false, false);
     }
 
-    /** Creates an Apple source configuration without user rules. */
+    /**
+     * Creates a JavaFX press as reported when Windows generates AltGr's Ctrl and Alt flags.
+     * @param key locally pressed virtual key
+     * @return synthetic JavaFX press with its Alt and Control flags set
+     */
+    private static KeyEvent altGrPress(KeyCode key) {
+        return new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", key, false, true, true, false);
+    }
+
+    /**
+     * Creates an Apple source configuration without user rules.
+     * @param german selects German rather than US target layout
+     * @return per-display fixture configuration
+     */
     private static KeyboardConfiguration configuration(boolean german) {
         return new KeyboardConfiguration(true, true, german, Map.of());
     }
 
-    /** Binds a fixture to normal wire dispatch on the chosen display presentation. */
+    /**
+     * Binds a fixture to normal wire dispatch on the chosen display presentation.
+     * @param state initialized virtual display
+     * @param rootless uses the input route of a separate native window
+     * @return keyboard fixture whose transitions the test client can observe
+     */
     private static FxKeyboard keyboard(DisplayState state, boolean rootless) {
         var desktop = state.desktop;
         var stage = desktop.root.children.getFirst();
@@ -173,7 +270,13 @@ class KeyboardInputTest {
                 () -> fail("expected representable input"));
     }
 
-    /** Creates a display, maps a client window and selects key events. */
+    /**
+     * Creates a display, maps a client window and selects key events.
+     * @param keyboard initial display keyboard and source policy
+     * @param rootless uses the input route of a separate native window
+     * @return display with an initialized client selecting key events
+     * @throws Exception if the simulated client cannot initialize its window
+     */
     private static DisplayState display(KeyboardConfiguration keyboard, boolean rootless) throws Exception {
         var display = new DisplayState(false, rootless, keyboard);
         display.desktop.open(SLOT, ByteOrder.LITTLE_ENDIAN);
@@ -184,24 +287,45 @@ class KeyboardInputTest {
         return display;
     }
 
-    /** Builds a single-key ChangeKeyboardMapping request. */
+    /**
+     * Builds a single-key ChangeKeyboardMapping request.
+     * @param key target keycode being changed
+     * @param keysym replacement unshifted symbol
+     * @return little-endian request bytes
+     */
     private static ByteBuffer remap(int key, int keysym) {
         return request(100, 16).put(1, (byte) 1).put(4, (byte) key).put(5, (byte) 2)
                 .putInt(8, keysym).putInt(12, 0);
     }
 
-    /** Serializes a little-endian core request header. */
+    /**
+     * Serializes a little-endian core request header.
+     * @param opcode core request opcode
+     * @param size total request size in bytes
+     * @return writable request buffer with the header populated
+     */
     private static ByteBuffer request(int opcode, int size) {
         return ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
                 .put(0, (byte) opcode).putShort(2, (short) (size / 4));
     }
 
-    /** Reads the chosen client's immediate protocol reply in request byte order. */
+    /**
+     * Reads the chosen client's immediate protocol reply in request byte order.
+     * @param state display processing the request
+     * @param request bytes of the core request
+     * @return reply in the client's byte order
+     * @throws Exception if the display cannot process the request
+     */
     private static ByteBuffer reply(DisplayState state, ByteBuffer request) throws Exception {
         return ByteBuffer.wrap(state.reply(SLOT, request, 1)).order(request.order());
     }
 
-    /** Extracts event type, keycode and core modifier state from the ordered client queue. */
+    /**
+     * Extracts event type, keycode and core modifier state from the ordered client queue.
+     * @param desktop initialized display holding the client event queue
+     * @return key transitions described by event type, keycode and modifier state
+     * @throws Exception if the display cannot deliver pending events
+     */
     private static List<String> events(VirtualDesktop desktop) throws Exception {
         var wire = ByteBuffer.wrap(desktop.eventsAndReply(SLOT, VirtualDesktop.EMPTY)).order(ByteOrder.LITTLE_ENDIAN);
         var events = new ArrayList<String>();

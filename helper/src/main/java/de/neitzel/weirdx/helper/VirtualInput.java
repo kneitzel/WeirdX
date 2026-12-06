@@ -14,11 +14,17 @@ final class VirtualInput {
     /** First advertised core keycode. */
     private static final int FIRST_KEY = 8;
 
-    /** X core map values for Shift's group and the group-select keysym. */
-    private static final int SHIFT_MASK = 1, MODE_SWITCH = 0xff7e;
+    /** Mask of the core Shift modifier group. */
+    private static final int SHIFT_MASK = 1;
 
-    /** X keys used for Mode_switch and left Super on configured layouts. */
-    static final int MODE_CODE = 114, SUPER_CODE = 115;
+    /** Keysym that selects the second core symbol group. */
+    private static final int MODE_SWITCH = 0xff7e;
+
+    /** Core keycode assigned to Mode_switch by the initial German map. */
+    static final int MODE_CODE = 114;
+
+    /** Core keycode assigned to left Super by the initial configured maps. */
+    static final int SUPER_CODE = 115;
 
     /**
      * Keycode and ordered modifier presses required to generate one keysym.
@@ -36,7 +42,10 @@ final class VirtualInput {
     /** Keysyms indexed by keycode; all populated rows share one width. */
     private int[][] symbols = new int[256][2];
 
-    /** Installs a display-local initial map with the selected layout and its modifier groups. */
+    /**
+     * Installs a display-local initial map with the selected layout and its modifier groups.
+     * @param keyboard initial layout and policy of this display
+     */
     VirtualInput(KeyboardConfiguration keyboard) {
         for (int i = 0; i < CoreTables.US_KEYSYMS.length; i++)
             symbols[9 + i / 2][i % 2] = CoreTables.US_KEYSYMS[i];
@@ -78,12 +87,24 @@ final class VirtualInput {
         modifierKeys[14] = MODE_CODE;
     }
 
-    /** Replaces a single German key's two declared core groups. */
+    /**
+     * Replaces a single German key's two declared core groups.
+     * @param code target core keycode
+     * @param lower first group's unshifted symbol
+     * @param upper first group's shifted symbol
+     * @param alternate second group's unshifted symbol
+     * @param alternateShift second group's shifted symbol
+     */
     private void set(int code, int lower, int upper, int alternate, int alternateShift) {
         symbols[code] = new int[] {lower, upper, alternate, alternateShift};
     }
 
-    /** Resolves a character against the live keymap and only adds modifiers it needs. */
+    /**
+     * Resolves a character against the live keymap and only adds modifiers it needs.
+     * @param character Unicode code point to send
+     * @param pressed keys already held by active gestures
+     * @return matching stroke, or null when the character is unavailable
+     */
     Stroke character(int character, Set<Integer> pressed) {
         if (Character.isISOControl(character)) return null;
         int width = modifierKeys.length / 8;
@@ -117,7 +138,15 @@ final class VirtualInput {
         return null;
     }
 
-    /** Looks up a keysym after applying the live groups for the additional modifiers. */
+    /**
+     * Looks up a keysym after applying the live groups for the additional modifiers.
+     * @param character Unicode code point to send
+     * @param pressed keys already held by active gestures
+     * @param extras proposed modifier keys to add temporarily
+     * @param state modifier mask of held keys
+     * @param groupMask mask of modifier groups that switch symbol groups
+     * @return matching stroke, or null when these modifiers cannot express it
+     */
     private Stroke findStroke(int character, Set<Integer> pressed, List<Integer> extras, int state, int groupMask) {
         state |= modifiers(Set.copyOf(extras));
         int keysym = character <= 0xff || character == 0x20ac ? character : 0x01000000 | character;
@@ -129,7 +158,13 @@ final class VirtualInput {
         return null;
     }
 
-    /** Applies core X11 group fallback and Shift case selection to a live mapping row. */
+    /**
+     * Applies core X11 group fallback and Shift case selection to a live mapping row.
+     * @param code X core keycode whose row is used
+     * @param state effective modifier bits for the stroke
+     * @param groupMask mask of modifier groups that switch symbol groups
+     * @return keysym produced by the stroke
+     */
     private int symbol(int code, int state, int groupMask) {
         int[] row = symbols[code];
         boolean alternate = (state & groupMask) != 0 && row.length >= 3

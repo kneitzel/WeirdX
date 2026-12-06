@@ -55,7 +55,12 @@ record KeyboardConfiguration(boolean enabled, boolean apple, boolean german, Map
      */
     record Output(String text, Chord chord) { }
 
-    /** Reads the bounded version-one startup file and acknowledges a compatible launcher. */
+    /**
+     * Reads the bounded version-one startup file and acknowledges a compatible launcher.
+     * @param file private keyboard settings, or null for the original keyboard policy
+     * @return decoded display keyboard settings
+     * @throws IOException if the file is invalid, unreadable or cannot be acknowledged
+     */
     static KeyboardConfiguration read(Path file) throws IOException {
         if (file == null) return LEGACY;
         if (Files.size(file) > MAX_BYTES) throw new IOException("Keyboard configuration is too large");
@@ -82,7 +87,12 @@ record KeyboardConfiguration(boolean enabled, boolean apple, boolean german, Map
         return configuration;
     }
 
-    /** Reads a virtual key name and checked modifier mask. */
+    /**
+     * Reads a virtual key name and checked modifier mask.
+     * @param in version-one input positioned at a chord
+     * @return decoded key and modifiers
+     * @throws IOException if the chord cannot be decoded
+     */
     private static Chord chord(DataInputStream in) throws IOException {
         String name = in.readUTF();
         int modifiers = in.readUnsignedByte();

@@ -208,7 +208,13 @@ final class VirtualDesktop {
         }
     }
 
-    /** Constructs the shared root and its offscreen pixel backing. */
+    /**
+     * Constructs the shared root and its offscreen pixel backing.
+     * @param state display resources and authorization scope
+     * @param visible enables local stage presentation
+     * @param rootless uses separate stages for managed windows
+     * @param keyboard initial map and session-local replacement rules
+     */
     VirtualDesktop(DisplayState state, boolean visible, boolean rootless, KeyboardConfiguration keyboard) {
         this.keyboard = keyboard;
         devices = new VirtualInput(keyboard);
@@ -1655,7 +1661,12 @@ final class VirtualDesktop {
             input(target, mask, type, detail, true);
     }
 
-    /** Resolves committed text under the same lock as client keymap changes and input dispatch. */
+    /**
+     * Resolves committed text under the same lock as client keymap changes and input dispatch.
+     * @param text committed local characters
+     * @param target press and release dispatch scoped to the current native stage
+     * @return whether all characters can be represented and dispatched
+     */
     synchronized boolean type(String text, FxKeyboard.KeyTarget target) {
         var strokes = new ArrayList<VirtualInput.Stroke>();
         for (int character : text.codePoints().toArray()) {
