@@ -5,6 +5,7 @@ import static de.neitzel.weirdx.helper.VirtualDesktop.*;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.function.IntPredicate;
 
@@ -12,6 +13,19 @@ import java.util.function.IntPredicate;
 final class VirtualInput {
     /** First advertised core keycode. */
     private static final int FIRST_KEY = 8;
+
+    /** X core map values for Shift's group and the group-select keysym. */
+    private static final int SHIFT_MASK = 1, MODE_SWITCH = 0xff7e;
+
+    /** X keys used for Mode_switch and left Super on configured layouts. */
+    static final int MODE_CODE = 114, SUPER_CODE = 115;
+
+    /**
+     * Keycode and ordered modifier presses required to generate one keysym.
+     * @param key keycode that produces the character
+     * @param modifiers target modifiers to acquire and release during the stroke
+     */
+    record Stroke(int key, List<Integer> modifiers) { }
 
     /** Initial button report matches three JavaFX mouse buttons plus vertical scrolling. */
     private byte[] buttons = {1, 2, 3, 4, 5};
@@ -22,10 +36,116 @@ final class VirtualInput {
     /** Keysyms indexed by keycode; all populated rows share one width. */
     private int[][] symbols = new int[256][2];
 
-    /** Installs the immutable fallback US keymap as the initial per-display mapping. */
-    VirtualInput() {
+    /** Installs a display-local initial map with the selected layout and its modifier groups. */
+    VirtualInput(KeyboardConfiguration keyboard) {
         for (int i = 0; i < CoreTables.US_KEYSYMS.length; i++)
             symbols[9 + i / 2][i % 2] = CoreTables.US_KEYSYMS[i];
+        if (!keyboard.enabled()) return;
+        symbols[SUPER_CODE][0] = 0xffeb;
+        modifierKeys = new byte[] {
+                50, 62, 66, 0, 37, 109, 64, 113, 77, 0, SUPER_CODE, 0, 0, 0, 0, 0};
+        if (keyboard.german()) installGerman();
+    }
+
+    /** Defines the German PC alphanumeric block and its Mode_switch group. */
+    private void installGerman() {
+        for (int code = 0; code < symbols.length; code++) symbols[code] = Arrays.copyOf(symbols[code], 4);
+        set(11, '2', '"', '²', 0);
+        set(12, '3', '§', '³', 0);
+        set(15, '6', '&', 0, 0);
+        set(16, '7', '/', '{', 0);
+        set(17, '8', '(', '[', 0);
+        set(18, '9', ')', ']', 0);
+        set(19, '0', '=', '}', 0);
+        set(20, 'ß', '?', '\\', 0);
+        set(21, 0xfe51, 0xfe50, 0, 0); // Dead acute and grave.
+        set(24, 'q', 'Q', '@', 0);
+        set(26, 'e', 'E', 0x20ac, 0);
+        set(29, 'z', 'Z', 0, 0);
+        set(34, 'ü', 'Ü', 0, 0);
+        set(35, '+', '*', '~', 0);
+        set(47, 'ö', 'Ö', 0, 0);
+        set(48, 'ä', 'Ä', 0, 0);
+        set(49, '^', '°', 0, 0);
+        set(51, '#', '\'', 0, 0);
+        set(52, 'y', 'Y', 0, 0);
+        set(58, 'm', 'M', 'µ', 0);
+        set(59, ',', ';', 0, 0);
+        set(60, '.', ':', 0, 0);
+        set(61, '-', '_', 0, 0);
+        set(94, '<', '>', '|', 0);
+        set(MODE_CODE, MODE_SWITCH, 0, 0, 0);
+        modifierKeys[14] = MODE_CODE;
+    }
+
+    /** Replaces a single German key's two declared core groups. */
+    private void set(int code, int lower, int upper, int alternate, int alternateShift) {
+        symbols[code] = new int[] {lower, upper, alternate, alternateShift};
+    }
+
+    /** Resolves a character against the live keymap and only adds modifiers it needs. */
+    Stroke character(int character, Set<Integer> pressed) {
+        if (Character.isISOControl(character)) return null;
+        int width = modifierKeys.length / 8;
+        int groupMask = 0, modeKey = 0;
+        for (int i = 3 * width; i < modifierKeys.length; i++) {
+            int code = Byte.toUnsignedInt(modifierKeys[i]);
+            for (int symbol : symbols[code]) {
+                if (symbol == MODE_SWITCH) {
+                    groupMask |= 1 << (i / width);
+                    if (modeKey == 0) modeKey = code;
+                }
+            }
+        }
+        int state = modifiers(pressed);
+        int shiftKey = 0;
+        for (int i = 0; i < width && shiftKey == 0; i++) shiftKey = Byte.toUnsignedInt(modifierKeys[i]);
+        Stroke stroke = findStroke(character, pressed, List.of(), state, groupMask);
+        if (stroke != null) return stroke;
+        boolean addShift = shiftKey != 0 && (state & SHIFT_MASK) == 0;
+        boolean addMode = modeKey != 0 && (state & groupMask) == 0;
+        if (addShift) {
+            stroke = findStroke(character, pressed, List.of(shiftKey), state, groupMask);
+            if (stroke != null) return stroke;
+        }
+        if (addMode) {
+            stroke = findStroke(character, pressed, List.of(modeKey), state, groupMask);
+            if (stroke != null) return stroke;
+        }
+        if (addShift && addMode && shiftKey != modeKey)
+            return findStroke(character, pressed, List.of(shiftKey, modeKey), state, groupMask);
+        return null;
+    }
+
+    /** Looks up a keysym after applying the live groups for the additional modifiers. */
+    private Stroke findStroke(int character, Set<Integer> pressed, List<Integer> extras, int state, int groupMask) {
+        state |= modifiers(Set.copyOf(extras));
+        int keysym = character <= 0xff || character == 0x20ac ? character : 0x01000000 | character;
+        for (int code = FIRST_KEY; code < symbols.length; code++) {
+            if (pressed.contains(code) || extras.contains(code)) continue;
+            int symbol = symbol(code, state, groupMask);
+            if (symbol == keysym || symbol == (0x01000000 | character)) return new Stroke(code, extras);
+        }
+        return null;
+    }
+
+    /** Applies core X11 group fallback and Shift case selection to a live mapping row. */
+    private int symbol(int code, int state, int groupMask) {
+        int[] row = symbols[code];
+        boolean alternate = (state & groupMask) != 0 && row.length >= 3
+                && (row[2] != 0 || row.length >= 4 && row[3] != 0);
+        int group = alternate ? 2 : 0;
+        int symbol = row[group];
+        int upper = group + 1 < row.length ? row[group + 1] : 0;
+        boolean shifted = (state & SHIFT_MASK) != 0;
+        boolean capsLocked = (state & 2) != 0 && symbol <= 0xff && Character.isLetter(symbol);
+        if (capsLocked) shifted = !shifted;
+        if (shifted && upper != 0) return upper;
+        if (upper == 0 && symbol <= 0xff && Character.isLetter(symbol)) {
+            int converted = shifted ? Character.toUpperCase(symbol) : Character.toLowerCase(symbol);
+            if (converted <= 0xff) return converted;
+        }
+        return symbol;
     }
 
     /** Resolves a physical button number to its client-visible mapping. */

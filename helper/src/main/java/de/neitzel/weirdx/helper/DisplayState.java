@@ -49,7 +49,12 @@ final class DisplayState {
 
     /** Constructs a display with a fixed presentation mode for its lifetime. */
     DisplayState(boolean visible, boolean rootless) {
-        desktop = new VirtualDesktop(this, visible, rootless);
+        this(visible, rootless, KeyboardConfiguration.LEGACY);
+    }
+
+    /** Creates a display with its own immutable keyboard configuration. */
+    DisplayState(boolean visible, boolean rootless, KeyboardConfiguration keyboard) {
+        desktop = new VirtualDesktop(this, visible, rootless, keyboard);
         propertyLimit = rootless ? ROOTLESS_PROPERTY_LIMIT : 68;
     }
 

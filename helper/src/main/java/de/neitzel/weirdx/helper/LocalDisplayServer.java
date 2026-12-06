@@ -49,10 +49,11 @@ public final class LocalDisplayServer {
     private final boolean restricted;
 
     /** Creates the server and its display with no network listener. */
-    private LocalDisplayServer(byte[] cookie, boolean restricted, boolean visible, boolean rootless) {
+    private LocalDisplayServer(byte[] cookie, boolean restricted, boolean visible, boolean rootless,
+            KeyboardConfiguration keyboard) {
         this.cookie = cookie;
         this.restricted = restricted;
-        display = new DisplaySession(visible, rootless);
+        display = new DisplaySession(visible, rootless, keyboard);
         deadlines.setRemoveOnCancelPolicy(true);
     }
 
@@ -69,8 +70,26 @@ public final class LocalDisplayServer {
      */
     public static void serve(Path socket, byte[] cookie, boolean restricted, boolean visible,
             boolean rootless, boolean watchParent) throws IOException {
+        serve(socket, cookie, restricted, visible, rootless, watchParent, null);
+    }
+
+    /**
+     * Exposes a display after reading the optional version-one keyboard file.
+     *
+     * @param socket new filesystem socket path in a directory controlled by the caller
+     * @param cookie 16-byte startup authorization
+     * @param restricted grants restricted permissions to the startup authorization
+     * @param visible enables JavaFX presentation
+     * @param rootless presents independent top-level windows
+     * @param watchParent exits when the process input stream closes
+     * @param keyboardConfiguration optional version-one configuration path
+     * @throws IOException if configuration cannot be read or the listener cannot bind
+     */
+    public static void serve(Path socket, byte[] cookie, boolean restricted, boolean visible,
+            boolean rootless, boolean watchParent, Path keyboardConfiguration) throws IOException {
+        var keyboard = KeyboardConfiguration.read(keyboardConfiguration);
         if (cookie.length != 16) throw new IllegalArgumentException("Expected a 16-byte X11 cookie");
-        var server = new LocalDisplayServer(cookie, restricted, visible, rootless);
+        var server = new LocalDisplayServer(cookie, restricted, visible, rootless, keyboard);
         try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
             listener.bind(UnixDomainSocketAddress.of(socket));
             // Install only after a successful bind so we never remove an existing server's path.

@@ -17,7 +17,7 @@ public final class Main {
 
     /** Command usage shared by informational and failure output. */
     private static final String USAGE = "SSHAutoConnect-WeirdX --socket PATH --authority FILE"
-            + " [--untrusted] [--rootless] [--headless] [--exit-on-stdin-eof]";
+            + " [--untrusted] [--rootless] [--headless] [--exit-on-stdin-eof] [--keyboard-config-v1 FILE]";
 
     /** Executable entry point only. */
     private Main() { }
@@ -34,6 +34,7 @@ public final class Main {
         }
         Path socket = null;
         Path authority = null;
+        Path keyboard = null;
         boolean restricted = false;
         boolean rootless = false;
         boolean visible = true;
@@ -42,6 +43,7 @@ public final class Main {
             switch (args[i]) {
                 case "--socket" -> socket = path(args, ++i);
                 case "--authority" -> authority = path(args, ++i);
+                case "--keyboard-config-v1" -> keyboard = path(args, ++i);
                 case "--untrusted" -> restricted = true;
                 case "--rootless" -> rootless = true;
                 case "--headless" -> visible = false;
@@ -53,7 +55,7 @@ public final class Main {
         if (!visible) System.setProperty("java.awt.headless", "true");
         byte[] cookie = readCookie(authority);
         try {
-            LocalDisplayServer.serve(socket, cookie, restricted, visible, rootless, watchParent);
+            LocalDisplayServer.serve(socket, cookie, restricted, visible, rootless, watchParent, keyboard);
         } finally {
             Arrays.fill(cookie, (byte) 0);
         }

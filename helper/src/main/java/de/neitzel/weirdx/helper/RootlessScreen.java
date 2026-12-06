@@ -10,7 +10,6 @@ import javafx.beans.InvalidationListener;
 import javafx.scene.Scene;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
-import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
@@ -177,12 +176,7 @@ final class RootlessScreen {
                         desktop.closeRootless(key);
                     });
             bindPointer(scene, key);
-            scene.addEventHandler(
-                    KeyEvent.KEY_PRESSED,
-                    event -> desktop.rootlessKey(key, keycode(event.getCode()), true));
-            scene.addEventHandler(
-                    KeyEvent.KEY_RELEASED,
-                    event -> desktop.rootlessKey(key, keycode(event.getCode()), false));
+            FxKeyboard.bind(scene, stage, desktop, (code, down) -> desktop.rootlessKey(key, code, down));
         }
 
         /**
