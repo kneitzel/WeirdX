@@ -27,6 +27,19 @@
         <execution><id>clear-image-input</id><phase>generate-resources</phase><goals><goal>run</goal></goals>
           <configuration><target><delete dir="${project.build.directory}/package-input"/></target></configuration>
         </execution>
+        <execution><id>standalone-server-jar</id><phase>package</phase><goals><goal>run</goal></goals>
+          <configuration><target>
+            <jar destfile="${project.build.directory}/sshautoconnect-weirdx-standalone.jar" duplicate="fail">
+              <manifest><attribute name="Main-Class" value="de.neitzel.weirdx.server.Main"/></manifest>
+              <fileset dir="${project.build.outputDirectory}"/>
+              <zipfileset src="${project.build.directory}/package-input/weirdx-helper-${project.version}.jar"
+                excludes="META-INF/MANIFEST.MF,META-INF/maven/**,META-INF/COPYING,META-INF/NOTICE"/>
+              <zipfileset src="${project.build.directory}/package-input/weirdx-core-${project.version}.jar"
+                excludes="META-INF/MANIFEST.MF,META-INF/maven/**,META-INF/COPYING,META-INF/NOTICE"/>
+            </jar>
+            <attachartifact file="${project.build.directory}/sshautoconnect-weirdx-standalone.jar" classifier="standalone" type="jar"/>
+          </target></configuration>
+        </execution>
         <execution><id>standalone-server-image</id><phase>package</phase><goals><goal>run</goal></goals>
         <configuration><target>
           <copy file="${project.build.directory}/${project.build.finalName}.jar" todir="${project.build.directory}/package-input"/>

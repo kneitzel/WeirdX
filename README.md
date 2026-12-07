@@ -29,6 +29,14 @@ The `sshautoconnect-weirdx` Maven module packages a separate launcher under
 `./mvnw clean verify` and keep its entire platform image together. Run the
 launcher with `--help` for the supported options.
 
+The same build produces
+`sshautoconnect-weirdx/target/sshautoconnect-weirdx-standalone.jar`.
+This executable JAR includes the server, helper, protocol core and GPL
+notices. Supply a Java 25 runtime and the platform JavaFX base and graphics
+modules when launching it. SSHAutoConnect can supply these from its own app
+image and run the JAR in a separate process. Distribute this JAR with the
+complete corresponding source and build scripts for its revision.
+
 Start a server with `--socket PATH --authority FILE`. The socket path must be
 free and should be inside a user-only directory. The server reads the first
 `MIT-MAGIC-COOKIE-1` entry from the supplied Xauthority file. Use a fresh file
