@@ -27,7 +27,17 @@ final class DisplaySession {
 
     /** Creates one virtual display. */
     DisplaySession(boolean visible, boolean rootless) {
-        display = new DisplayState(visible, rootless);
+        this(visible, rootless, KeyboardConfiguration.LEGACY);
+    }
+
+    /**
+     * Creates one virtual display with its keyboard policy.
+     * @param visible enables local stage presentation
+     * @param rootless uses separate stages for managed windows
+     * @param keyboard keyboard policy for the lifetime of the display
+     */
+    DisplaySession(boolean visible, boolean rootless, KeyboardConfiguration keyboard) {
+        display = new DisplayState(visible, rootless, keyboard);
         grabs = new ServerGrab(this::execute, slot -> !display.security.restricted(slot));
     }
 

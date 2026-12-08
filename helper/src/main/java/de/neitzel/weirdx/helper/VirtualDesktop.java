@@ -94,7 +94,10 @@ final class VirtualDesktop {
                     "cursor");
 
     /** Mappings owned by this virtual display. */
-    private final VirtualInput devices = new VirtualInput();
+    private final VirtualInput devices;
+
+    /** Native keyboard policy selected before presentation starts. */
+    final KeyboardConfiguration keyboard;
 
     /** Destination of each held key or button. Negative keys denote mouse buttons. */
     private final Map<Integer, Integer> pressed = new LinkedHashMap<>();
@@ -205,8 +208,16 @@ final class VirtualDesktop {
         }
     }
 
-    /** Constructs the shared root and its offscreen pixel backing. */
-    VirtualDesktop(DisplayState state, boolean visible, boolean rootless) {
+    /**
+     * Constructs the shared root and its offscreen pixel backing.
+     * @param state display resources and authorization scope
+     * @param visible enables local stage presentation
+     * @param rootless uses separate stages for managed windows
+     * @param keyboard initial map and session-local replacement rules
+     */
+    VirtualDesktop(DisplayState state, boolean visible, boolean rootless, KeyboardConfiguration keyboard) {
+        this.keyboard = keyboard;
+        devices = new VirtualInput(keyboard);
         this.state = state;
         this.visible = visible;
         this.rootless = rootless;
@@ -1648,6 +1659,28 @@ final class VirtualDesktop {
     private void pointerInput(Window target, int mask, int type, int detail) {
         if (!grabInput(pointerGrab, nativeOwner(pointerStage), target, mask, type, detail))
             input(target, mask, type, detail, true);
+    }
+
+    /**
+     * Resolves committed text under the same lock as client keymap changes and input dispatch.
+     * @param text committed local characters
+     * @param target press and release dispatch scoped to the current native stage
+     * @return whether all characters can be represented and dispatched
+     */
+    synchronized boolean type(String text, FxKeyboard.KeyTarget target) {
+        var strokes = new ArrayList<VirtualInput.Stroke>();
+        for (int character : text.codePoints().toArray()) {
+            var stroke = devices.character(character, pressed.keySet());
+            if (stroke == null) return false;
+            strokes.add(stroke);
+        }
+        for (var stroke : strokes) {
+            for (int modifier : stroke.modifiers()) target.key(modifier, true);
+            target.key(stroke.key(), true);
+            target.key(stroke.key(), false);
+            for (int modifier : stroke.modifiers().reversed()) target.key(modifier, false);
+        }
+        return true;
     }
 
     /** Routes an X keycode to the focused window and pairs releases with their presses. */

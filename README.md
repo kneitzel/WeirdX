@@ -29,6 +29,14 @@ The `sshautoconnect-weirdx` Maven module packages a separate launcher under
 `./mvnw clean verify` and keep its entire platform image together. Run the
 launcher with `--help` for the supported options.
 
+The same build produces
+`sshautoconnect-weirdx/target/sshautoconnect-weirdx-standalone.jar`.
+This executable JAR includes the server, helper, protocol core and GPL
+notices. Supply a Java 25 runtime and the platform JavaFX base and graphics
+modules when launching it. SSHAutoConnect can supply these from its own app
+image and run the JAR in a separate process. Distribute this JAR with the
+complete corresponding source and build scripts for its revision.
+
 Start a server with `--socket PATH --authority FILE`. The socket path must be
 free and should be inside a user-only directory. The server reads the first
 `MIT-MAGIC-COOKIE-1` entry from the supplied Xauthority file. Use a fresh file
@@ -43,6 +51,17 @@ serves X11 without opening local windows. A process launcher can supply
 For SSHAutoConnect, install the launcher separately and point the app to it
 with `SSHAUTOCONNECT_WEIRDX`. Ship the source and build scripts for the exact
 revision when distributing the standalone image.
+
+Keyboard-aware clients supply `--keyboard-config-v1 FILE` in an owner-only
+session directory. Two boolean bytes select the German Apple source and German
+virtual keymap. An unsigned big-endian short counts up to 256 rules. Each rule
+starts with a JavaFX key name (`DataOutputStream.writeUTF`) and a modifier byte
+(Shift `1`, Control `2`, Alt `4`, Meta `8`, AltGr `16`). Output type `0` is
+followed by a UTF text value. Output type `1` is followed by a target key and
+modifier byte. The whole file is capped at 64 KiB. After reading version one the
+helper creates the adjacent `FILE.ready` marker, then starts its socket. Clients
+with default settings can start older helpers through the original options.
+
 
 ## Private display process
 
@@ -103,8 +122,13 @@ virtual root and, when there is a single mapped top-level window, adjusts
 that window by the same delta. A stage close delivers WM_DELETE_WINDOW to
 clients supporting it or revokes the owning channel. Keyboard and mouse
 events originate in the stage. Focus loss releases held input. XWarpPointer
-updates virtual coordinates. The helper starts with a virtual US keymap and
-fixed-width font aliases. The core wire suite runs in both byte orders and
+updates virtual coordinates. The default helper starts with a virtual US keymap.
+Keyboard-aware clients can select German or US independently of the local source.
+Both presentation modes translate text using the current core keymap and modifier
+groups. German text uses the published Mode_switch group for characters such as
+`@`, `€` and `|`. A client can update the keymap using the supported core requests.
+A local message identifies text that the active map cannot express. The helper
+also publishes fixed-width font aliases. The core wire suite runs in both byte orders and
 can compare the helper with X.Org Xvfb. See [core coverage and test commands](docs/core.md).
 
 In rootless mode each mapped, managed InputOutput child of the virtual root

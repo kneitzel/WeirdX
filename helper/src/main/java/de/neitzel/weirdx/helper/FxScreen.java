@@ -8,7 +8,6 @@ import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
@@ -105,13 +104,12 @@ final class FxScreen {
                                 (int) event.getSceneY(),
                                 event.getDeltaY() > 0);
                 });
-        scene.addEventHandler(KeyEvent.KEY_PRESSED, e -> desktop.key(keycode(e.getCode()), true));
-        scene.addEventHandler(KeyEvent.KEY_RELEASED, e -> desktop.key(keycode(e.getCode()), false));
         stage.focusedProperty()
                 .addListener(
                         (o, old, focused) -> {
                             if (!focused) desktop.releaseInput();
                         });
+        FxKeyboard.bind(scene, stage, desktop, desktop::key);
         stage.setOnCloseRequest(
                 e -> {
                     e.consume();
