@@ -4,6 +4,7 @@ import javafx.application.Platform;
 import javafx.scene.Cursor;
 import javafx.scene.ImageCursor;
 import javafx.scene.Scene;
+import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.WritableImage;
@@ -13,6 +14,7 @@ import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
 import javafx.stage.Stage;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -29,7 +31,7 @@ final class FxScreen {
     private final VirtualDesktop desktop;
 
     /** Native stage owned by the FX Application Thread. */
-    private final Stage stage = new Stage();
+    private final Stage stage = createStage();
 
     /** Presents pixels in logical X-screen coordinates. */
     private final ImageView view = new ImageView();
@@ -39,6 +41,32 @@ final class FxScreen {
 
     /** Latest native scene size in logical units, sampled by the compositor. */
     private volatile int width = 640, height = 480;
+
+    /**
+     * Creates a WeirdX window with taskbar and title bar icons before it is shown.
+     * @return JavaFX stage for a virtual screen or a rootless window
+     */
+    static Stage createStage() {
+        var stage = new Stage();
+        stage.getIcons().setAll(StageIcons.IMAGES);
+        return stage;
+    }
+
+    /** Shares icon images between stages and loads them after JavaFX has started. */
+    private static final class StageIcons {
+        /** Sizes for small taskbar buttons and larger window switcher previews. */
+        private static final List<Image> IMAGES = load();
+
+        /** @return available icons in the sizes used by the desktop */
+        private static List<Image> load() {
+            var resource = FxScreen.class.getResource("weirdx-icon.png");
+            if (resource == null) return List.of();
+            return List.of(16, 32, 48, 128, 256).stream()
+                    .map(size -> new Image(resource.toExternalForm(), size, size, true, true))
+                    .filter(image -> !image.isError())
+                    .toList();
+        }
+    }
 
     /** Starts the toolkit outside the IPC dispatcher on the first mapped window. */
     static void show(VirtualDesktop desktop, boolean rootless) {
