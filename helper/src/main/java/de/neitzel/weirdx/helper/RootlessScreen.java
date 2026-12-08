@@ -132,7 +132,7 @@ final class RootlessScreen {
         final boolean modal;
 
         /** Independent stage, scene and rendered drawable. */
-        final Stage stage = new Stage();
+        final Stage stage = createStage();
 
         final ImageView view = new ImageView();
         final Scene scene;
