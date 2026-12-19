@@ -1,0 +1,97 @@
+# Reading order and approved local destinations. Paths are relative to the project root.
+
+[user]
+title = "User guide"
+lang = "en"
+sections = [
+    "server.use",
+    "streams.use",
+    "pipes.use",
+    "trust.use",
+    "resources.use",
+    "windows.use",
+    "keyboard.use",
+    "graphics.use",
+]
+references = [
+    "README.md#private-display-process",
+    "README.md#standalone-x11-server",
+]
+
+[operator]
+title = "Operations and troubleshooting"
+lang = "en"
+sections = [
+    "server.ops",
+    "streams.ops",
+    "pipes.ops",
+    "trust.ops",
+    "resources.ops",
+    "windows.ops",
+    "keyboard.ops",
+    "graphics.ops",
+]
+references = [
+    "docs/core.md",
+]
+
+[developer]
+title = "Developer guide"
+lang = "en"
+sections = [
+    "server.design",
+    "streams.design",
+    "pipes.design",
+    "trust.design",
+    "resources.design",
+    "windows.design",
+    "keyboard.design",
+    "graphics.design",
+]
+references = [
+    "README.md#display-and-input",
+    "README.md#private-display-process",
+    "README.md#x11-security",
+    "core/src/main/java/de/neitzel/weirdx/core/DisplayProtocol.java#L6-L30",
+    "core/src/main/java/de/neitzel/weirdx/core/Setup.java#L31-L93",
+    "core/src/main/java/de/neitzel/weirdx/core/Setup.java#L43-L68",
+    "helper/src/main/java/de/neitzel/weirdx/helper/DisplayHelper.java#L29-L65",
+    "helper/src/main/java/de/neitzel/weirdx/helper/DisplaySession.java#L45-L107",
+    "helper/src/main/java/de/neitzel/weirdx/helper/DisplayState.java#L242-L262",
+    "helper/src/main/java/de/neitzel/weirdx/helper/DisplayState.java#L99-L121",
+    "helper/src/main/java/de/neitzel/weirdx/helper/FxKeyboard.java",
+    "helper/src/main/java/de/neitzel/weirdx/helper/FxScreen.java#L178-L205",
+    "helper/src/main/java/de/neitzel/weirdx/helper/KeyboardConfiguration.java#L64-L99",
+    "helper/src/main/java/de/neitzel/weirdx/helper/LocalDisplayServer.java#L129-L159",
+    "helper/src/main/java/de/neitzel/weirdx/helper/LocalDisplayServer.java#L95-L103",
+    "helper/src/main/java/de/neitzel/weirdx/helper/LocalDisplayServer.java#L95-L125",
+    "helper/src/main/java/de/neitzel/weirdx/helper/Raster.java",
+    "helper/src/main/java/de/neitzel/weirdx/helper/RestrictedRequests.java#L17-L106",
+    "helper/src/main/java/de/neitzel/weirdx/helper/RootlessScreen.java#L44-L120",
+    "helper/src/main/java/de/neitzel/weirdx/helper/ServerGrab.java#L57-L110",
+    "helper/src/main/java/de/neitzel/weirdx/helper/TrueColor.java#L55-L114",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualCursor.java",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualDesktop.java#L1029-L1064",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualDesktop.java#L1984-L2054",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualDesktop.java#L2069-L2106",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualDesktop.java#L236-L282",
+    "helper/src/main/java/de/neitzel/weirdx/helper/VirtualInput.java",
+    "helper/src/main/java/de/neitzel/weirdx/helper/XSecurity.java#L60-L114",
+    "helper/src/main/resources/de/neitzel/weirdx/helper/rgb.txt",
+    "sshautoconnect-weirdx/src/main/java/de/neitzel/weirdx/server/Main.java#L30-L63",
+    "sshautoconnect-weirdx/src/main/java/de/neitzel/weirdx/server/Main.java#L73-L92",
+]
+
+[specification]
+title = "Functional specification"
+lang = "en"
+chapters = [
+    "docs/server/README.md",
+    "docs/streams/README.md",
+    "docs/pipes/README.md",
+    "docs/trust/README.md",
+    "docs/resources/README.md",
+    "docs/windows/README.md",
+    "docs/keyboard/README.md",
+    "docs/graphics/README.md",
+]

@@ -1,0 +1,6 @@
+[documentation]
+handbooks = "docs/handbooks/editions.toml"
+index = "docs/README.md"
+
+[build]
+editions = ["internal", "user", "operator", "developer", "specification", "coverage"]
