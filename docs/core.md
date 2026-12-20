@@ -1,5 +1,7 @@
 # X11 core conformance inventory
 
+[Product handbook](README.md) · [Socket sessions](streams/README.md) · [Pipe integration](pipes/README.md) · [Trust policy](trust/README.md)
+
 The inventory applies to the private JavaFX helper and its wire dispatcher. The
 archived upstream dispatcher under `com/jcraft/weirdx` is outside the runtime.
 The normative source is the [X11 protocol](https://xorg.freedesktop.org/releases/current/doc/xproto/x11protocol.html),

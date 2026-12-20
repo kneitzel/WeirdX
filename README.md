@@ -4,9 +4,11 @@ This fork for SSHAutoConnect is based on version 1.0.32 of the original project.
 [JCraft WeirdX](https://www.jcraft.com/weirdx/)
 
 Version `2.0.0` changes the Java API, launcher and configuration from 1.x.
-The helper serves authenticated
-X11 clients over private pipes and presents a virtual screen or separate native
-JavaFX windows. Build from the repository root with JDK 25.0.5.1 and
+Use the [private display handbook](docs/README.md) to choose between the
+[standalone socket server](docs/server/README.md) used by SSHAutoConnect
+and the [framed pipe helper](docs/pipes/README.md) for a custom parent.
+Both support a virtual screen or separate native JavaFX windows.
+Build from the repository root with JDK 25.0.5.1 and
 `./mvnw clean verify`. No local display is required.
 
 ## Maven publishing
@@ -38,7 +40,7 @@ image and run the JAR in a separate process. Distribute this JAR with the
 complete corresponding source and build scripts for its revision.
 
 Start a server with `--socket PATH --authority FILE`. The socket path must be
-free and should be inside a user-only directory. The server reads the first
+free and should be inside a user-only directory. The server reads the first 16-byte
 `MIT-MAGIC-COOKIE-1` entry from the supplied Xauthority file. Use a fresh file
 with a random cookie per display. Clients use ordinary X11 on a Unix-domain
 stream. Use a socket path that matches the client's local display address
@@ -48,9 +50,9 @@ when connecting conventional X11 tools directly. The server opens no TCP port.
 policy. `--rootless` presents separate native windows, and `--headless`
 serves X11 without opening local windows. A process launcher can supply
 `--exit-on-stdin-eof` to tie the server's lifetime to its open input pipe.
-For SSHAutoConnect, install the launcher separately and point the app to it
-with `SSHAUTOCONNECT_WEIRDX`. Ship the source and build scripts for the exact
-revision when distributing the standalone image.
+For SSHAutoConnect, use its bundled standalone JAR when available, or point
+`SSHAUTOCONNECT_WEIRDX` at a separate executable or standalone JAR.
+Ship the source and build scripts for the exact revision when distributing the standalone image.
 
 Keyboard-aware clients supply `--keyboard-config-v1 FILE` in an owner-only
 session directory. Two boolean bytes select the German Apple source and German
@@ -65,6 +67,8 @@ with default settings can start older helpers through the original options.
 
 ## Private display process
 
+This section describes the framed pipe integration and its parent adapter.
+The current SSHAutoConnect application uses the socket server above.
 The core module validates X11 setup. The helper packages a fixed native
 launcher with its own Java runtime under `helper/target/app/`. The parent
 starts one image per SSH transport with a local desktop environment allowlist
@@ -107,6 +111,9 @@ boundaries. The SSH receive window follows consumption. A client waiting on
 SSH input or output occupies one slot. Failure of the helper revokes that
 display's channels. Each SSH session owns its helper and scheduler.
 The OS account of the helper still governs its file and process privileges.
+
+For the socket path see [client slots and timeouts](docs/streams/README.md).
+The parent adapter's scheduling and shutdown limits are specific to its integration.
 
 ## Display and input
 

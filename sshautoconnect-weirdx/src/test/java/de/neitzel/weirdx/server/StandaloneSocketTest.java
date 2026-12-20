@@ -179,14 +179,19 @@ class StandaloneSocketTest {
     private Server start(String... options) throws IOException {
         Path authority = temp.resolve("auth");
         try (var data = new DataOutputStream(Files.newOutputStream(authority))) {
-            data.writeShort(256); // FamilyLocal
-            data.writeShort(0); // Address
-            data.writeShort(0); // Display number
-            data.writeShort(AUTH_NAME.length);
-            data.write(AUTH_NAME);
-            data.writeShort(COOKIE.length);
-            data.write(COOKIE);
+            entry(data, "", "", AUTH_NAME, COOKIE);
         }
+        return launch(authority, options);
+    }
+
+    /**
+     * Starts the CLI with the fixture authority.
+     * @param authority test-only file
+     * @param options additional launcher options
+     * @return bounded child process
+     * @throws IOException if launching fails
+     */
+    private Server launch(Path authority, String... options) throws IOException {
         Path socket = temp.resolve("X");
         var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
@@ -306,6 +311,63 @@ class StandaloneSocketTest {
         /** Disconnects the client from the local display. */
         @Override public void close() throws IOException {
             socket.close();
+        }
+    }
+
+    /**
+     * Checks both orders of the same records, with a different connection for each setup.
+     * @throws Exception on test file, process or protocol errors
+     */
+    @Test
+    void selectsFirstValidCookieRegardlessOfAddressAndDisplay() throws Exception {
+        byte[] other = COOKIE.clone();
+        other[0] ^= 1;
+        Path authority = temp.resolve("ordered-auth");
+        try {
+            for (boolean distantFirst : List.of(true, false)) {
+                try (var out = new DataOutputStream(Files.newOutputStream(authority))) {
+                    entry(out, "localhost", "0", "UNRELATED".getBytes(StandardCharsets.US_ASCII), new byte[16]);
+                    entry(out, "localhost", "0", AUTH_NAME, new byte[15]);
+                    for (boolean distant : List.of(distantFirst, !distantFirst)) {
+                        entry(out, distant ? "elsewhere.invalid" : "localhost", distant ? "92" : "0",
+                                AUTH_NAME, distant ? COOKIE : other);
+                    }
+                }
+                try (var server = launch(authority)) {
+                    try (var first = server.connect()) {
+                        assertEquals(distantFirst ? 1 : 0, first.setup(COOKIE).get(0));
+                        if (distantFirst) first.focusRoundTrip();
+                        else assertEquals(-1, first.input.read());
+                    }
+                    try (var second = server.connect()) {
+                        assertEquals(distantFirst ? 0 : 1, second.setup(other).get(0));
+                        if (distantFirst) assertEquals(-1, second.input.read());
+                        else second.focusRoundTrip();
+                    }
+                }
+                assertFalse(Files.exists(temp.resolve("X")));
+            }
+        } finally {
+            Files.deleteIfExists(authority);
+        }
+    }
+
+    /**
+     * Writes one synthetic FamilyLocal record.
+     * @param out private fixture stream
+     * @param address address field
+     * @param display display field
+     * @param name protocol name
+     * @param value opaque fixture data
+     * @throws IOException on write failure
+     */
+    private static void entry(DataOutputStream out, String address, String display, byte[] name, byte[] value)
+            throws IOException {
+        out.writeShort(256);
+        for (byte[] part : List.of(address.getBytes(StandardCharsets.US_ASCII),
+                display.getBytes(StandardCharsets.US_ASCII), name, value)) {
+            out.writeShort(part.length);
+            out.write(part);
         }
     }
 }
