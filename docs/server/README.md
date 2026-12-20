@@ -43,6 +43,6 @@ Check an occupied path before starting another instance. Use a fresh directory r
 | --- | --- | --- |
 | SERVER-01 | [LocalDisplayServer 162-190](../../helper/src/main/java/de/neitzel/weirdx/helper/LocalDisplayServer.java#L162-L190) | [StandaloneSocketTest 40-47](../../sshautoconnect-weirdx/src/test/java/de/neitzel/weirdx/server/StandaloneSocketTest.java#L40-L47) · Complete |
 | SERVER-02 | [LocalDisplayServer 109-120](../../helper/src/main/java/de/neitzel/weirdx/helper/LocalDisplayServer.java#L109-L120) | [StandaloneSocketTest 109-115](../../sshautoconnect-weirdx/src/test/java/de/neitzel/weirdx/server/StandaloneSocketTest.java#L109-L115) · Complete |
-| SERVER-03 | [Main 73-92](../../sshautoconnect-weirdx/src/main/java/de/neitzel/weirdx/server/Main.java#L73-L92) | No direct assertion · Missing. Use a synthetic multi-entry file and check which authorized client can complete setup. |
+| SERVER-03 | [Main 73-92](../../sshautoconnect-weirdx/src/main/java/de/neitzel/weirdx/server/Main.java#L73-L92) | **Complete** · [selectsFirstValidCookieRegardlessOfAddressAndDisplay](../../sshautoconnect-weirdx/src/test/java/de/neitzel/weirdx/server/StandaloneSocketTest.java) (6d04fc9, macOS ARM64, OpenJDK 25.0.5.1) · The server skipped both invalid prefixes and selected only the first valid record in each order. Four independent connections verified setup, a focus round trip on success and EOF on rejection. |
 
 [Return to the handbook](../README.md)
