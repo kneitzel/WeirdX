@@ -10,11 +10,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: maven-${{ github.ref }}
-  queue: max
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   maven:
+    concurrency:
+      group: maven-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      queue: max
     name: Build Maven reactor
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -65,3 +68,20 @@ jobs:
           fi
           ./mvnw -B -ntp -Ppublish-sources --settings .github/maven-settings.xml \
             clean deploy -DdeployAtEnd=true -Dmaven.deploy.skip=releases
+
+  quality-gate:
+    name: ${{ github.event_name == 'pull_request' && 'CI Quality Gate' || 'PR gate (not applicable)' }}
+    needs: [maven]
+    if: always() && github.event_name == 'pull_request'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require successful verification
+        env:
+          RESULT_1: ${{ needs['maven'].result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "maven = $RESULT_1"
+          test "$RESULT_1" = success
