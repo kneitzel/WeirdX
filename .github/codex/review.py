@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import re
 import sys
-import time
 import urllib.error
 import urllib.request
 
@@ -251,17 +250,14 @@ def publish():
             body += f"\nPlus {len(links) - 50} other possible fixes. See Files changed."
     current()
     api(PULL + "/reviews", dict(commit_id=HEAD, event="COMMENT", comments=notes, body=body))
-    if os.environ.get("SOL_RESOLVE_TOKEN"):
-        resolve(candidates)
     current()
+    return list(candidates)
 
 
 def resolve(candidates):
     """Try eligible fixes after publication. The review already links every candidate."""
-    deadline = time.monotonic() + 45
-    for thread_id in candidates:
-        if time.monotonic() >= deadline:
-            break
+    # IDs come only from the trusted publisher's filtered thread list.
+    for thread_id in candidates[:50]:
         try:
             candidate = graphql("""query($id:ID!) {
               node(id:$id) { ... on PullRequestReviewThread {
@@ -298,11 +294,17 @@ def main(mode):
         current()
         try:
             require(os.environ["OUTCOME"] == "success", "Analysis failed. See analyze job.")
-            publish()
+            candidates = publish()
         except Exception:
             status("failure")
             raise
         status("success")
+        if candidates:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("candidates=" + json.dumps(candidates[:50]), file=out)
+    elif mode == "resolve":
+        current()
+        resolve(json.loads(os.environ["CANDIDATES"]))
     else:
         raise ValueError("Unknown command")
 

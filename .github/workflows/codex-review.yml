@@ -56,7 +56,8 @@ jobs:
     if: always() && !cancelled() && (github.event.pull_request.number || inputs.pr) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: codex-review
+    outputs:
+      candidates: ${{ steps.review.outputs.candidates }}
     permissions:
       contents: read
       pull-requests: write
@@ -68,9 +69,31 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/codex
       - name: Publish inline review and head status
+        id: review
         env:
           GH_TOKEN: ${{ github.token }}
-          SOL_RESOLVE_TOKEN: ${{ secrets.SOL_RESOLVE_TOKEN }}
           REPORT: ${{ needs.analyze.outputs.report }}
           OUTCOME: ${{ needs.analyze.result }}
         run: python3 -I .github/codex/review.py publish
+
+  resolve:
+    needs: publish
+    if: needs.publish.outputs.candidates != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: codex-review
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/codex
+      - name: Check permission and resolve confirmed fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOL_RESOLVE_TOKEN: ${{ secrets.SOL_RESOLVE_TOKEN }}
+          CANDIDATES: ${{ needs.publish.outputs.candidates }}
+        run: python3 -I .github/codex/review.py resolve
