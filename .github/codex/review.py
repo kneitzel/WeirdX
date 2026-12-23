@@ -41,7 +41,7 @@ def require(condition, reason):
 
 def api(path, body=None, *, resolver=False):
     data = None if body is None else json.dumps(body).encode()
-    token = (os.environ.get("SOL_RESOLVE_TOKEN") if resolver else None) or os.environ["GH_TOKEN"]
+    token = os.environ["GH_TOKEN"]
     request = urllib.request.Request("https://api.github.com" + path, data=data, headers={
         "Authorization": "Bearer " + token,
         "Content-Type": "application/json", "Accept": "application/vnd.github+json"})
@@ -261,18 +261,26 @@ def resolve(candidates):
         try:
             candidate = graphql("""query($id:ID!) {
               node(id:$id) { ... on PullRequestReviewThread {
-                viewerCanResolve isResolved isOutdated
+                isResolved isOutdated pullRequest { id }
+                comments(first:1) { totalCount nodes { author { login } body } }
               } }
             }""", resolver=True, id=thread_id)["node"]
-            if candidate and candidate["isResolved"]:
+            if not candidate or candidate["isResolved"] or not candidate["isOutdated"]:
                 continue
-            if candidate and candidate["isOutdated"] and candidate["viewerCanResolve"]:
-                current()
-                result = graphql("""mutation($id:ID!) {
-                  resolveReviewThread(input:{threadId:$id}) { thread { isResolved } }
-                }""", resolver=True, id=thread_id)
-                if result["resolveReviewThread"]["thread"]["isResolved"]:
-                    print("Resolved one outdated review thread")
+            comments = candidate["comments"]
+            if comments["totalCount"] != 1:
+                continue  # Leave ongoing conversations to the reviewers.
+            first = comments["nodes"][0]
+            if ((first["author"] or {}).get("login") != "github-actions"
+                    or not first["body"].startswith(MARKER)
+                    or candidate["pullRequest"]["id"] != current()["node_id"]):
+                continue
+            # The mutation enforces permissions. viewerCanResolve is unreliable for job tokens.
+            result = graphql("""mutation($id:ID!) {
+              resolveReviewThread(input:{threadId:$id}) { thread { isResolved } }
+            }""", resolver=True, id=thread_id)
+            require(result["resolveReviewThread"]["thread"]["isResolved"], "Resolution failed")
+            print("Resolved one outdated review thread")
         except (ValueError, OSError, KeyError, TypeError):
             print("::warning::Thread could not be resolved. Confirm it manually.")
             break
