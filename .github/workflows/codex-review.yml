@@ -1,0 +1,74 @@
+name: Sol PR review
+run-name: ${{ github.event.pull_request.number && format('Review PR {0}', github.event.pull_request.number) || inputs.pr && format('Review PR {0}', inputs.pr) || 'Sol smoke test' }}
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: ['main']
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (leave empty for a synthetic model check)
+        type: string
+      head:
+        description: Exact head SHA required with PR number
+        type: string
+
+permissions: {}
+concurrency:
+  group: codex-review-${{ github.event.pull_request.number || inputs.pr || 'smoke' }}
+  cancel-in-progress: true
+
+env:
+  PR: ${{ github.event.pull_request.number || inputs.pr || '0' }}
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
+  BASE_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  analyze:
+    # Never check out a PR ref or run proposed code with an environment secret.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: codex-review
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      report: ${{ steps.validate.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare review data from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/codex/review.py prepare
+      - id: validate
+        name: Review with GPT-6.2 Sol via the Responses API
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python3 -I .github/codex/review.py analyze
+
+  publish:
+    needs: analyze
+    if: always() && !cancelled() && (github.event.pull_request.number || inputs.pr) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/codex
+      - name: Publish inline review and head status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ needs.analyze.outputs.report }}
+          OUTCOME: ${{ needs.analyze.result }}
+        run: python3 -I .github/codex/review.py publish
