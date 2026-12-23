@@ -13,11 +13,12 @@ Each new commit needs its own successful **Sol Code Review** status once
 enforced. Open a finding on the Files changed tab, push a correction or explain
 why you accept it and select **Resolve conversation**. Sol may resolve outdated
 threads it created when the new code demonstrates a fix and GitHub grants
-permission. A maintainer can supply an optional SOL_RESOLVE_TOKEN in the
-codex-review environment with pull request write access for this repository.
-Otherwise check the manual confirmation links in the review. Resolve remaining
-discussions manually. A finding alone does not request changes. Builds,
-human reviews and rights checks remain independent.
+permission. Only the isolated resolution job has contents write access in
+this workflow. It runs trusted default-branch code with a short-lived GitHub
+Actions token and receives no environment secrets. Check the linked threads
+after each review. Sol skips threads with replies visible at the last check.
+A reply can arrive during resolution. Reopen any discussion that still
+needs attention. Builds, human reviews and rights checks remain independent.
 
 Maintainers restrict the **codex-review** environment to the default branch and
 set **OPENAI_API_KEY** there. Review changes to protected workflows carefully.
