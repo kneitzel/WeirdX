@@ -1,5 +1,5 @@
-name: Codex PR review
-run-name: ${{ github.event.pull_request.number && format('Review PR {0}', github.event.pull_request.number) || inputs.pr && format('Review PR {0}', inputs.pr) || 'Codex smoke test' }}
+name: Sol PR review
+run-name: ${{ github.event.pull_request.number && format('Review PR {0}', github.event.pull_request.number) || inputs.pr && format('Review PR {0}', inputs.pr) || 'Sol smoke test' }}
 
 on:
   pull_request_target:
@@ -44,24 +44,12 @@ jobs:
       - name: Prepare review data from GitHub
         env:
           GH_TOKEN: ${{ github.token }}
-          CONFIGURED: ${{ secrets.OPENAI_API_KEY != '' }}
         run: python3 -I .github/codex/review.py prepare
-      - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1
-        id: codex
-        with:
-          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          codex-version: '0.180.0'
-          model: gpt-6.2-sol
-          effort: low
-          safety-strategy: drop-sudo
-          sandbox: read-only
-          prompt-file: .github/codex/request.txt
-          output-schema-file: .github/codex/schema.json
       - id: validate
-        name: Validate structured result
+        name: Review with GPT-6.2 Sol via the Responses API
         env:
-          REPORT: ${{ steps.codex.outputs.final-message }}
-        run: python3 -I .github/codex/review.py validate
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python3 -I .github/codex/review.py analyze
 
   publish:
     needs: analyze
