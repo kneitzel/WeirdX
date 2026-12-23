@@ -39,17 +39,18 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def api(path, body=None):
+def api(path, body=None, *, resolver=False):
     data = None if body is None else json.dumps(body).encode()
+    token = (os.environ.get("SOL_RESOLVE_TOKEN") if resolver else None) or os.environ["GH_TOKEN"]
     request = urllib.request.Request("https://api.github.com" + path, data=data, headers={
-        "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+        "Authorization": "Bearer " + token,
         "Content-Type": "application/json", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=40) as response:
+    with urllib.request.urlopen(request, timeout=8 if resolver else 40) as response:
         return json.load(response)
 
 
-def graphql(query, **variables):
-    result = api("/graphql", {"query": query, "variables": variables})
+def graphql(query, *, resolver=False, **variables):
+    result = api("/graphql", {"query": query, "variables": variables}, resolver=resolver)
     require(not result.get("errors"), "GitHub GraphQL request failed")
     return result["data"]
 
@@ -73,7 +74,7 @@ def threads():
               reviewThreads(first:50, after:$cursor) {
                 pageInfo { endCursor hasNextPage }
                 nodes { id path isResolved isOutdated comments(first:1) {
-                  nodes { author { login } body originalCommit { oid } }
+                  nodes { author { login } body url originalCommit { oid } }
                 } }
               }
             } }
@@ -88,7 +89,8 @@ def threads():
                 continue
             result[thread["id"]] = dict(path=thread["path"], key=key, message=body.strip()[:1200],
                                         resolved=thread["isResolved"], outdated=thread["isOutdated"],
-                                        commit=(comment["originalCommit"] or {}).get("oid"))
+                                        commit=(comment["originalCommit"] or {}).get("oid"),
+                                        url=comment.get("url"))
         if not page["pageInfo"]["hasNextPage"]:
             return result
         cursor = page["pageInfo"]["endCursor"]
@@ -235,19 +237,45 @@ def publish():
     files = changes(current())
     previous = threads()
     notes = comments(report, previous, files)
+    candidates = {key: old for key, old in previous.items()
+                  if key in report["fixed"] and not old["resolved"] and old["outdated"]
+                  and old["commit"] not in (None, HEAD)}
+    body = (f"[Sol review]({RUN}) · `{MODEL}` · `{HEAD}`\n\n"
+            f"Reviewed the text diff. {len(notes)} new finding(s). Binary contents excluded.")
+    if candidates:
+        body += "\n\nPossible fixes. Please verify and resolve any remaining open discussions:\n"
+        links = [old["url"] for old in candidates.values()]
+        body += "\n".join(f"- {url}" for url in links[:50])
+        if len(links) > 50:
+            body += f"\nPlus {len(links) - 50} other possible fixes. See Files changed."
     current()
-    api(PULL + "/reviews", dict(commit_id=HEAD, event="COMMENT", comments=notes,
-        body=f"[Sol review]({RUN}) · `{MODEL}` · `{HEAD}`\n\n"
-             f"Reviewed the text diff. {len(notes)} new finding(s). Binary contents excluded."))
-    for thread_id in set(report["fixed"]):
-        old = previous.get(thread_id)
-        if not old or old["resolved"] or not old["outdated"] or old["commit"] in (None, HEAD):
-            continue
-        current()
-        graphql("""mutation($id:ID!) {
-          resolveReviewThread(input:{threadId:$id}) { thread { isResolved } }
-        }""", id=thread_id)
+    api(PULL + "/reviews", dict(commit_id=HEAD, event="COMMENT", comments=notes, body=body))
     current()
+    return list(candidates)
+
+
+def resolve(candidates):
+    """Try eligible fixes after publication. The review already links every candidate."""
+    # IDs come only from the trusted publisher's filtered thread list.
+    for thread_id in candidates[:50]:
+        try:
+            candidate = graphql("""query($id:ID!) {
+              node(id:$id) { ... on PullRequestReviewThread {
+                viewerCanResolve isResolved isOutdated
+              } }
+            }""", resolver=True, id=thread_id)["node"]
+            if candidate and candidate["isResolved"]:
+                continue
+            if candidate and candidate["isOutdated"] and candidate["viewerCanResolve"]:
+                current()
+                result = graphql("""mutation($id:ID!) {
+                  resolveReviewThread(input:{threadId:$id}) { thread { isResolved } }
+                }""", resolver=True, id=thread_id)
+                if result["resolveReviewThread"]["thread"]["isResolved"]:
+                    print("Resolved one outdated review thread")
+        except (ValueError, OSError, KeyError, TypeError):
+            print("::warning::Thread could not be resolved. Confirm it manually.")
+            break
 
 
 def status(state):
@@ -266,11 +294,17 @@ def main(mode):
         current()
         try:
             require(os.environ["OUTCOME"] == "success", "Analysis failed. See analyze job.")
-            publish()
+            candidates = publish()
         except Exception:
             status("failure")
             raise
         status("success")
+        if candidates:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("candidates=" + json.dumps(candidates[:50]), file=out)
+    elif mode == "resolve":
+        current()
+        resolve(json.loads(os.environ["CANDIDATES"]))
     else:
         raise ValueError("Unknown command")
 

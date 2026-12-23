@@ -12,7 +12,10 @@ to retry after a failure. Leave both inputs blank to test the connection.
 Each new commit needs its own successful **Sol Code Review** status once
 enforced. Open a finding on the Files changed tab, push a correction or explain
 why you accept it and select **Resolve conversation**. Sol may resolve outdated
-threads it created when the new code demonstrates a fix. Resolve remaining
+threads it created when the new code demonstrates a fix and GitHub grants
+permission. A maintainer can supply an optional SOL_RESOLVE_TOKEN in the
+codex-review environment with pull request write access for this repository.
+Otherwise check the manual confirmation links in the review. Resolve remaining
 discussions manually. A finding alone does not request changes. Builds,
 human reviews and rights checks remain independent.
 
